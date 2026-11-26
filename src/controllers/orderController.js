@@ -1024,13 +1024,16 @@ const ORDER_SORT_FIELDS = [
 
 function buildOrderSort(sortBy, sortOrder) {
   if (sortBy === "customerName") {
-    return { customer: { name: sortOrder } };
+    return [{ customer: { name: sortOrder } }, { orderNo: sortOrder }];
   }
   if (sortBy === "manufacturerName") {
-    return { manufacturer: { name: sortOrder } };
+    return [{ manufacturer: { name: sortOrder } }, { orderNo: sortOrder }];
   }
   if (sortBy === "qualityName") {
-    return { quality: { name: sortOrder } };
+    return [{ quality: { name: sortOrder } }, { orderNo: sortOrder }];
+  }
+  if (sortBy === "orderDate") {
+    return [{ orderDate: sortOrder }, { orderNo: sortOrder }];
   }
   return { [sortBy]: sortOrder };
 }
@@ -1210,11 +1213,13 @@ function sqlColumn(alias, field) {
 function buildOrderSortSql(sortBy, sortOrder) {
   switch (sortBy) {
     case "customerName":
-      return Prisma.sql`c."name" ${Prisma.raw(sortOrder)}`;
+      return Prisma.sql`c."name" ${Prisma.raw(sortOrder)}, o."orderNo" ${Prisma.raw(sortOrder)}`;
     case "manufacturerName":
-      return Prisma.sql`m."name" ${Prisma.raw(sortOrder)}`;
+      return Prisma.sql`m."name" ${Prisma.raw(sortOrder)}, o."orderNo" ${Prisma.raw(sortOrder)}`;
     case "qualityName":
-      return Prisma.sql`q."name" ${Prisma.raw(sortOrder)}`;
+      return Prisma.sql`q."name" ${Prisma.raw(sortOrder)}, o."orderNo" ${Prisma.raw(sortOrder)}`;
+    case "orderDate":
+      return Prisma.sql`o."orderDate" ${Prisma.raw(sortOrder)}, o."orderNo" ${Prisma.raw(sortOrder)}`;
     default:
       return Prisma.sql`${sqlColumn("o", sortBy)} ${Prisma.raw(sortOrder)}`;
   }
