@@ -214,6 +214,8 @@ model Order {
   @@index([manufacturerId])
   @@index([qualityId])
   @@index([userId, customerId, orderDate])
+  @@index([userId, fyStartYear, status, orderDate])
+  @@index([userId, fyStartYear, createdAt])
 }
 
 model OrderActivity {

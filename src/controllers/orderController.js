@@ -1349,7 +1349,8 @@ async function findOrderIdsByNumericSearch({
 
 const listOrders = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
-  const selectedFinancialYearStart = await getSelectedFinancialYearStartForUser(userId);
+  const selectedFinancialYearStart =
+    req.user.selectedFinancialYearStart || (await getSelectedFinancialYearStartForUser(userId));
   const pagination = parsePagination(req.query);
   const { sortBy, sortOrder } = parseSort(req.query, ORDER_SORT_FIELDS, "createdAt", "desc");
   const search = normalizeSearch(req.query.search);
@@ -1443,19 +1444,21 @@ const listOrders = asyncHandler(async (req, res) => {
     );
   }
 
-  const orders = await prisma.order.findMany({
-    ...queryOptions,
-    skip: pagination.skip,
-    take: pagination.take,
-  });
-
-  const normalized = orders.map(normalizeOrder);
-
   if (!pagination.enabled) {
-    return res.json(normalized);
+    const orders = await prisma.order.findMany(queryOptions);
+    return res.json(orders.map(normalizeOrder));
   }
 
-  const total = await prisma.order.count({ where });
+  const [orders, total] = await Promise.all([
+    prisma.order.findMany({
+      ...queryOptions,
+      skip: pagination.skip,
+      take: pagination.take,
+    }),
+    prisma.order.count({ where }),
+  ]);
+
+  const normalized = orders.map(normalizeOrder);
   return res.json(buildPaginatedResponse(normalized, total, pagination.page, pagination.limit));
 });
 

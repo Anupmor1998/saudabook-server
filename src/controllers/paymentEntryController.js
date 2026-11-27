@@ -21,7 +21,7 @@ const getNextSerialNo = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const fyStartYear = req.query.fyStartYear
     ? Number(req.query.fyStartYear)
-    : await getSelectedFinancialYearStartForUser(userId);
+    : req.user.selectedFinancialYearStart || (await getSelectedFinancialYearStartForUser(userId));
 
   const serialNo = await getNextPaymentEntrySerialNo(
     prisma,
@@ -612,7 +612,7 @@ const listPaymentEntries = asyncHandler(async (req, res) => {
 
   const fyStartYear = req.query.fyStartYear
     ? Number(req.query.fyStartYear)
-    : await getSelectedFinancialYearStartForUser(userId);
+    : req.user.selectedFinancialYearStart || (await getSelectedFinancialYearStartForUser(userId));
 
   const where = {
     userId,

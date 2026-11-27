@@ -140,7 +140,9 @@ async function getSelectedFinancialYearStartForUser(userId) {
 }
 
 const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) => {
-  const userSelectedFinancialYearStart = await getSelectedFinancialYearStartForUser(req.user.userId);
+  const userSelectedFinancialYearStart =
+    req.user.selectedFinancialYearStart ||
+    (await getSelectedFinancialYearStartForUser(req.user.userId));
   const requestedFinancialYearStart = req.query?.fyStartYear
     ? Number(req.query.fyStartYear)
     : userSelectedFinancialYearStart;
