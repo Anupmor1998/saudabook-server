@@ -74,8 +74,19 @@ function normalizeOrder(order) {
 
 const LOT_MIN_METERS = 1400;
 const LOT_MAX_METERS = 1500;
+const LOT_AVG_MIN_ORDERS = 5;
+const LOT_AVG_WINDOW_ORDERS = 10;
 const ORDER_NO_RETRY_LIMIT = 3;
 const PENDING_PAYMENT_RETRY_LIMIT = 3;
+
+function roundToQuarterStep(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) {
+    return null;
+  }
+  const rounded = Math.round(num * 4) / 4;
+  return round2(rounded > 0 ? rounded : num);
+}
 
 function getRandomLotMeters() {
   const quarterSteps = [0.25, 0.5, 0.75];
@@ -85,6 +96,105 @@ function getRandomLotMeters() {
   const decimalPart = quarterSteps[Math.floor(Math.random() * quarterSteps.length)];
   const candidate = wholePart + decimalPart;
   return candidate > LOT_MAX_METERS ? LOT_MAX_METERS - 0.25 : candidate;
+}
+
+/**
+ * Computes an outlier-protected meter-per-LOT average from completed LOT orders.
+ * Uses trimmed weighted mean (dropping highest and lowest perLot order) when >= 6
+ * valid orders exist, or median when exactly 5 valid orders exist.
+ */
+function computeTrimmedLotMeters(orders) {
+  const valid = (orders || [])
+    .map((order) => {
+      const qty = Number(order?.quantity || 0);
+      const pm = Number(order?.processedMeter || 0);
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(pm) || pm <= 0) {
+        return null;
+      }
+      return {
+        qty,
+        pm,
+        perLot: pm / qty,
+      };
+    })
+    .filter(Boolean);
+
+  if (valid.length < LOT_AVG_MIN_ORDERS) {
+    return null;
+  }
+
+  const sorted = [...valid].sort((a, b) => a.perLot - b.perLot);
+  if (sorted.length === 5) {
+    return roundToQuarterStep(sorted[2].perLot);
+  }
+
+  const trimmed = sorted.slice(1, sorted.length - 1);
+  const totalPm = trimmed.reduce((sum, item) => sum + item.pm, 0);
+  const totalQty = trimmed.reduce((sum, item) => sum + item.qty, 0);
+  if (totalQty <= 0) {
+    return null;
+  }
+
+  return roundToQuarterStep(totalPm / totalQty);
+}
+
+async function resolvePartyLotMeters({ db, userId, customerId, manufacturerId }) {
+  const fetchCompletedLotOrders = async (filter) => {
+    const rows = await db.order.findMany({
+      where: {
+        userId,
+        ...filter,
+        quantityUnit: QUANTITY_UNITS.LOT,
+        status: ORDER_STATUS.COMPLETED,
+        quantity: { gt: 0 },
+        processedMeter: { gt: 0 },
+      },
+      select: {
+        quantity: true,
+        processedMeter: true,
+      },
+      orderBy: [{ orderDate: "desc" }, { createdAt: "desc" }],
+      take: LOT_AVG_WINDOW_ORDERS,
+    });
+    const avg = computeTrimmedLotMeters(rows);
+    return avg !== null ? { lotMeters: avg, sampleSize: rows.length } : null;
+  };
+
+  if (customerId && manufacturerId) {
+    const pairMatch = await fetchCompletedLotOrders({ customerId, manufacturerId });
+    if (pairMatch) {
+      return {
+        ...pairMatch,
+        source: "CUSTOMER_MANUFACTURER_AVG",
+      };
+    }
+  }
+
+  if (manufacturerId) {
+    const mfrMatch = await fetchCompletedLotOrders({ manufacturerId });
+    if (mfrMatch) {
+      return {
+        ...mfrMatch,
+        source: "MANUFACTURER_AVG",
+      };
+    }
+  }
+
+  if (customerId) {
+    const custMatch = await fetchCompletedLotOrders({ customerId });
+    if (custMatch) {
+      return {
+        ...custMatch,
+        source: "CUSTOMER_AVG",
+      };
+    }
+  }
+
+  return {
+    lotMeters: getRandomLotMeters(),
+    source: "RANDOM",
+    sampleSize: 0,
+  };
 }
 
 function normalizeFirmNames(value) {
@@ -657,13 +767,27 @@ const createOrder = asyncHandler(async (req, res) => {
         }
 
         const qualityId = await resolveQualityId(tx, userId, qualityName);
+        const shouldResolvePartyLotMeters =
+          parsedLotMeters === undefined &&
+          (needsLotMetersBasis(normalizedQuantityUnit, customer, manufacturer) ||
+            normalizedQuantityUnit === QUANTITY_UNITS.METER);
+        const resolvedLotBasis = shouldResolvePartyLotMeters
+          ? (
+              await resolvePartyLotMeters({
+                db: tx,
+                userId,
+                customerId,
+                manufacturerId,
+              })
+            ).lotMeters
+          : parsedLotMeters;
         const amountData = computeOrderAmounts(
           Number(quantity),
           Number(rate),
           normalizedQuantityUnit,
           customer,
           manufacturer,
-          parsedLotMeters
+          resolvedLotBasis
         );
         const nextOrderNo = await getNextOrderNo(tx, userId, fyStartYear);
 
@@ -1884,6 +2008,21 @@ const listOrderActivities = asyncHandler(async (req, res) => {
   return res.json(buildPaginatedResponse(paginated, normalized.length, pagination.page, pagination.limit));
 });
 
+const getSuggestedLotMeters = asyncHandler(async (req, res) => {
+  const userId = req.user.userId;
+  const customerId = req.query?.customerId ? String(req.query.customerId).trim() : "";
+  const manufacturerId = req.query?.manufacturerId ? String(req.query.manufacturerId).trim() : "";
+
+  const result = await resolvePartyLotMeters({
+    db: prisma,
+    userId,
+    customerId: customerId || null,
+    manufacturerId: manufacturerId || null,
+  });
+
+  return res.json(result);
+});
+
 const deleteOrder = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const { id } = req.params;
@@ -1922,6 +2061,9 @@ const deleteOrder = asyncHandler(async (req, res) => {
 
 module.exports = {
   syncPendingPaymentForOrder,
+  computeTrimmedLotMeters,
+  resolvePartyLotMeters,
+  getSuggestedLotMeters,
   createOrder,
   listOrders,
   getOrderById,

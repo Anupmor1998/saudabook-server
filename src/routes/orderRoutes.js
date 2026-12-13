@@ -4,6 +4,7 @@ const { requireActiveSubscription } = require("../middlewares/subscriptionGating
 const {
   createOrder,
   listOrders,
+  getSuggestedLotMeters,
   getOrderById,
   getOrderActivity,
   listOrderActivities,
@@ -17,6 +18,7 @@ router.use(authMiddleware);
 
 router.post("/", requireActiveSubscription, createOrder);
 router.get("/", listOrders);
+router.get("/suggested-lot-meters", getSuggestedLotMeters);
 router.get("/activity-feed", listOrderActivities);
 router.get("/:id", getOrderById);
 router.get("/:id/activity", getOrderActivity);
