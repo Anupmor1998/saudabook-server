@@ -9,6 +9,7 @@ const {
   parseSort,
 } = require("../utils/listQuery");
 const { getFinancialYearStartYear } = require("../utils/financialYear");
+const { computeLiveProgressManufacturerCommissionAmount } = require("../utils/commission");
 const {
   buildDuplicateGroups,
   buildDuplicateStats,
@@ -112,85 +113,6 @@ function buildManufacturerCommissionData(body, existing = null) {
   };
 }
 
-const QUANTITY_UNITS = {
-  TAKKA: "TAKKA",
-  LOT: "LOT",
-  METER: "METER",
-};
-const TAKKA_PER_LOT = 12;
-const GST_RATE = 0.05;
-
-function roundCurrency(value) {
-  return Math.round(Number(value || 0));
-}
-
-function toLotQuantity({ quantity, quantityUnit, lotMeters }) {
-  if (quantityUnit === QUANTITY_UNITS.LOT) {
-    return Math.round(quantity);
-  }
-  if (quantityUnit === QUANTITY_UNITS.TAKKA) {
-    return Math.round(quantity / TAKKA_PER_LOT);
-  }
-  const effectiveLotMeters = Number(lotMeters || 0) > 0 ? Number(lotMeters) : 1450;
-  return Math.round(quantity / effectiveLotMeters);
-}
-
-function toMeterFromQuantity({ quantity, quantityUnit, lotMeters }) {
-  if (quantityUnit === QUANTITY_UNITS.METER) {
-    return quantity;
-  }
-  const effectiveLotMeters = Number(lotMeters || 0) > 0 ? Number(lotMeters) : 1450;
-  if (quantityUnit === QUANTITY_UNITS.LOT) {
-    return quantity * effectiveLotMeters;
-  }
-  if (quantityUnit === QUANTITY_UNITS.TAKKA) {
-    return (quantity / TAKKA_PER_LOT) * effectiveLotMeters;
-  }
-  return quantity;
-}
-
-function computeManufacturerCommissionAmountForOrder(order, commissionConfig) {
-  const quantity = Number(order?.quantity || 0);
-  const rate = Number(order?.rate || 0);
-  const quantityUnit = order?.quantityUnit;
-  const lotMeters = order?.lotMeters ? Number(order.lotMeters) : null;
-
-  if (!Number.isFinite(quantity) || quantity <= 0) {
-    return 0;
-  }
-
-  const commissionBase = String(
-    commissionConfig?.commissionBase || COMMISSION_BASE.LOT
-  ).toUpperCase();
-  const commissionPercent = Number(commissionConfig?.commissionPercent || 0);
-  const commissionLotRate = Number(commissionConfig?.commissionLotRate || 0);
-
-  if (commissionBase === COMMISSION_BASE.LOT) {
-    if (commissionLotRate <= 0) {
-      return 0;
-    }
-    const lotQuantity = toLotQuantity({
-      quantity,
-      quantityUnit,
-      lotMeters,
-    });
-    return roundCurrency(lotQuantity * commissionLotRate);
-  }
-
-  if (commissionPercent <= 0) {
-    return 0;
-  }
-
-  const meter = toMeterFromQuantity({
-    quantity,
-    quantityUnit,
-    lotMeters,
-  });
-  const baseAmount = meter * rate;
-  const gstAmount = baseAmount * GST_RATE;
-  return roundCurrency((baseAmount + gstAmount) * (commissionPercent / 100));
-}
-
 function hasCommissionChanged(existing, next) {
   return (
     String(existing?.commissionBase || "").toUpperCase() !==
@@ -223,6 +145,9 @@ async function getManufacturerCommissionRecalculationScope(
       rate: true,
       quantityUnit: true,
       lotMeters: true,
+      meter: true,
+      processedQuantity: true,
+      processedMeter: true,
       manufacturerCommissionAmount: true,
     },
     orderBy: { orderNo: "asc" },
@@ -253,10 +178,12 @@ async function recalculateManufacturerOrdersForSelectedFinancialYear(
   let updatedOrders = 0;
 
   for (const order of scope.orders) {
-    const manufacturerCommissionAmount = computeManufacturerCommissionAmountForOrder(
-      order,
-      commissionData
-    );
+    const manufacturerCommissionAmount =
+      computeLiveProgressManufacturerCommissionAmount({
+        ...order,
+        lotMeters: Number(order.lotMeters || 0) > 0 ? order.lotMeters : 1450,
+        manufacturer: commissionData,
+      });
 
     await tx.order.update({
       where: { id: order.id },

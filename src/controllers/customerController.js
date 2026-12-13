@@ -3,6 +3,8 @@ const AppError = require("../utils/appError");
 const asyncHandler = require("../utils/asyncHandler");
 const { getFinancialYearStartYear } = require("../utils/financialYear");
 const { syncPendingPaymentAmounts } = require("../utils/payments");
+const { computeLiveProgressCommissionAmount } = require("../utils/commission");
+const { ORDER_ACTIVITY_ACTIONS, recordOrderActivity } = require("../utils/orderActivity");
 const {
   buildPaginatedResponse,
   normalizeSearch,
@@ -17,10 +19,6 @@ const {
   normalizePhone,
   normalizeText,
 } = require("../utils/partyDuplicates");
-
-const TAKKA_PER_LOT = 12;
-const GST_RATE = 0.05;
-const DEFAULT_COMMISSION_PERCENT = 1;
 
 function validateCustomerPayload(body, { partial = false } = {}) {
   const requiredFields = ["firmName", "name", "address", "phone"];
@@ -149,60 +147,18 @@ function buildCustomerSearchWhere(searchField, search) {
   }
 }
 
-function roundCurrency(value) {
-  return Math.round(Number(value || 0));
-}
-
-function roundQuarter(value) {
-  const num = Number(value || 0);
-  return Math.round(num * 4) / 4;
-}
-
-function toMeterFromQuantity({ quantity, quantityUnit, lotMeters }) {
-  if (quantityUnit === "METER") {
-    return roundQuarter(quantity);
-  }
-  if (!Number.isFinite(lotMeters) || lotMeters <= 0) {
-    throw new AppError("lot meter value is required for TAKKA/LOT conversion", 400);
-  }
-  if (quantityUnit === "LOT") {
-    return roundQuarter(quantity * lotMeters);
-  }
-  return roundQuarter(quantity * (lotMeters / TAKKA_PER_LOT));
-}
-
-function computeCommissionAmountForOrder(order, commissionConfig) {
-  const quantity = Number(order?.quantity || 0);
-  const rate = Number(order?.rate || 0);
-  const quantityUnit = String(order?.quantityUnit || "TAKKA").toUpperCase();
-  const lotMeters = Number(order?.lotMeters || 0);
-
-  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(rate) || rate <= 0) {
-    return 0;
-  }
-
-  const commissionBase = String(commissionConfig?.commissionBase || COMMISSION_BASE.PERCENT).toUpperCase();
-  const commissionPercent =
-    Number(commissionConfig?.commissionPercent) > 0
-      ? Number(commissionConfig.commissionPercent)
-      : DEFAULT_COMMISSION_PERCENT;
-  const commissionLotRate = Number(commissionConfig?.commissionLotRate || 0);
-
-  if (commissionBase === COMMISSION_BASE.LOT) {
-    return roundCurrency(quantity * commissionLotRate);
-  }
-
-  const meter = toMeterFromQuantity({ quantity, quantityUnit, lotMeters });
-  const baseAmount = meter * rate;
-  const gstAmount = baseAmount * GST_RATE;
-  return roundCurrency((baseAmount + gstAmount) * (commissionPercent / 100));
-}
-
 function hasCommissionChanged(existing, next) {
   return (
     String(existing?.commissionBase || "").toUpperCase() !== String(next?.commissionBase || "").toUpperCase() ||
     Number(existing?.commissionPercent || 0) !== Number(next?.commissionPercent || 0) ||
     Number(existing?.commissionLotRate || 0) !== Number(next?.commissionLotRate || 0)
+  );
+}
+
+function hasOrderPayments(order) {
+  return (
+    (order.pendingPayment?.paymentAllocations || []).length > 0 ||
+    (order.paymentOrderAllocations || []).length > 0
   );
 }
 
@@ -227,6 +183,10 @@ async function getCustomerCommissionRecalculationScope(
       rate: true,
       quantityUnit: true,
       lotMeters: true,
+      meter: true,
+      processedQuantity: true,
+      processedMeter: true,
+      commissionAmount: true,
       pendingPayment: {
         select: {
           id: true,
@@ -235,6 +195,10 @@ async function getCustomerCommissionRecalculationScope(
             take: 1,
           },
         },
+      },
+      paymentOrderAllocations: {
+        select: { id: true },
+        take: 1,
       },
     },
     orderBy: { orderNo: "asc" },
@@ -245,7 +209,7 @@ async function getCustomerCommissionRecalculationScope(
   let skippedOrdersWithPayments = 0;
 
   for (const order of orders) {
-    if ((order.pendingPayment?.paymentAllocations || []).length > 0) {
+    if (hasOrderPayments(order)) {
       skippedOrdersWithPayments += 1;
       continue;
     }
@@ -284,18 +248,47 @@ async function recalculateCustomerOrdersForSelectedFinancialYear(
   let skippedOrdersWithPayments = 0;
 
   for (const order of scope.orders) {
-    if ((order.pendingPayment?.paymentAllocations || []).length > 0) {
+    if (hasOrderPayments(order)) {
       skippedOrdersWithPayments += 1;
       continue;
     }
 
-    const commissionAmount = computeCommissionAmountForOrder(order, commissionData);
+    const previousCommissionAmount =
+      order.commissionAmount === null || order.commissionAmount === undefined
+        ? null
+        : Number(order.commissionAmount);
+    const commissionAmount = computeLiveProgressCommissionAmount({
+      ...order,
+      customer: commissionData,
+    });
 
     await tx.order.update({
       where: { id: order.id },
       data: { commissionAmount },
     });
     updatedOrders += 1;
+
+    if (previousCommissionAmount !== commissionAmount) {
+      await recordOrderActivity(tx, {
+        userId,
+        orderId: order.id,
+        action: ORDER_ACTIVITY_ACTIONS.UPDATED,
+        beforeData: {
+          id: order.id,
+          orderNo: order.orderNo,
+          commissionAmount: previousCommissionAmount,
+        },
+        afterData: {
+          id: order.id,
+          orderNo: order.orderNo,
+          commissionAmount,
+        },
+        metadata: {
+          changedFields: ["commissionAmount"],
+          source: "CUSTOMER_COMMISSION_RECALCULATION",
+        },
+      });
+    }
 
     if (order.pendingPayment?.id) {
       await tx.pendingPayment.update({
