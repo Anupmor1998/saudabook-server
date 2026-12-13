@@ -128,6 +128,216 @@ function buildTopParties(orders, partyKey, limit = 10) {
     }));
 }
 
+const INDIA_TIME_ZONE = "Asia/Kolkata";
+
+function getIstDateParts(dateValue) {
+  const date = dateValue instanceof Date ? dateValue : new Date(dateValue);
+  const formatter = new Intl.DateTimeFormat("en-IN", {
+    timeZone: INDIA_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const parts = formatter.formatToParts(date);
+  return {
+    year: Number(parts.find((part) => part.type === "year")?.value),
+    month: Number(parts.find((part) => part.type === "month")?.value),
+    day: Number(parts.find((part) => part.type === "day")?.value),
+  };
+}
+
+function getFyMonthIndexFromParts(parts, fyStartYear) {
+  return (parts.year - fyStartYear) * 12 + (parts.month - 4);
+}
+
+function getShortFyLabel(startYear) {
+  const y = Number(startYear);
+  if (!Number.isInteger(y)) return "";
+  return `${String(y).slice(-2)}-${String((y + 1) % 100).padStart(2, "0")}`;
+}
+
+function formatDayMonthRangeLabel(fyStartYear, cutoffOffset, cutoffDay, isFullYear) {
+  if (isFullYear || (cutoffOffset >= 11 && cutoffDay >= 31)) {
+    return `FY ${getFinancialYearLabel(fyStartYear)} (Apr ${fyStartYear} – Mar ${fyStartYear + 1})`;
+  }
+  const endMonthDate = new Date(fyStartYear, 3 + cutoffOffset, 1);
+  const daysInTargetMonth = new Date(
+    endMonthDate.getFullYear(),
+    endMonthDate.getMonth() + 1,
+    0,
+  ).getDate();
+  const safeDay = Math.min(cutoffDay, daysInTargetMonth);
+  const endMonthName = endMonthDate.toLocaleString("en-IN", { month: "short" });
+  const endYear = endMonthDate.getFullYear();
+  return `1 Apr ${fyStartYear} – ${safeDay} ${endMonthName} ${endYear}`;
+}
+
+function aggregateCustomerOrders(orders) {
+  const map = new Map();
+  orders.forEach((order) => {
+    if (!order.customer) {
+      return;
+    }
+    const customerId = order.customerId || order.customer.id;
+    if (!customerId) {
+      return;
+    }
+    if (!map.has(customerId)) {
+      map.set(customerId, {
+        id: customerId,
+        firmName: order.customer.firmName || "",
+        name: order.customer.name || "",
+        lot: 0,
+        orders: 0,
+      });
+    }
+    const entry = map.get(customerId);
+    entry.lot += computeLotValue(order);
+    entry.orders += 1;
+  });
+  return map;
+}
+
+function buildCustomerComparison(currentOrders, previousOrders, yearlyBuckets = []) {
+  const currMap = aggregateCustomerOrders(currentOrders);
+  const prevMap = aggregateCustomerOrders(previousOrders);
+  const aggregatedYearly = yearlyBuckets.map((bucket) => ({
+    fyStartYear: bucket.fyStartYear,
+    fyLabel: bucket.fyLabel,
+    shortLabel: bucket.shortLabel,
+    map: aggregateCustomerOrders(bucket.orders || []),
+  }));
+
+  const allCustomerIds = new Set([...currMap.keys(), ...prevMap.keys()]);
+  const items = [];
+
+  let declinedCount = 0;
+  let growthCount = 0;
+  let newCount = 0;
+  let unchangedCount = 0;
+
+  allCustomerIds.forEach((customerId) => {
+    const currEntry = currMap.get(customerId);
+    const prevEntry = prevMap.get(customerId);
+
+    const currentLot = currEntry ? currEntry.lot : 0;
+    const previousLot = prevEntry ? prevEntry.lot : 0;
+    const currentOrdersCount = currEntry ? currEntry.orders : 0;
+    const previousOrdersCount = prevEntry ? prevEntry.orders : 0;
+
+    if (currentLot === 0 && previousLot === 0) {
+      return;
+    }
+
+    const firmName = currEntry?.firmName || prevEntry?.firmName || "";
+    const name = currEntry?.name || prevEntry?.name || "";
+    const lotDiff = currentLot - previousLot;
+
+    let changeType = "unchanged";
+    let changePercent = 0;
+
+    if (previousLot <= 0 && currentLot > 0) {
+      changeType = "new";
+      changePercent = null;
+      newCount += 1;
+    } else if (currentLot > previousLot) {
+      changeType = "growth";
+      changePercent = Math.round(((currentLot - previousLot) / previousLot) * 100);
+      growthCount += 1;
+    } else if (currentLot < previousLot) {
+      changeType = "decline";
+      changePercent = Math.round(((previousLot - currentLot) / previousLot) * 100);
+      declinedCount += 1;
+    } else {
+      unchangedCount += 1;
+    }
+
+    const yearlyHistory = aggregatedYearly.map((yr) => {
+      const yrEntry = yr.map.get(customerId);
+      return {
+        fyStartYear: yr.fyStartYear,
+        fyLabel: yr.fyLabel,
+        shortLabel: yr.shortLabel,
+        lot: yrEntry ? yrEntry.lot : 0,
+        orders: yrEntry ? yrEntry.orders : 0,
+      };
+    });
+
+    items.push({
+      id: customerId,
+      firmName,
+      name,
+      previousLot,
+      currentLot,
+      lotDiff,
+      previousOrders: previousOrdersCount,
+      currentOrders: currentOrdersCount,
+      changeType,
+      changePercent,
+      yearlyHistory,
+    });
+  });
+
+  items.sort((a, b) => {
+    const diffDelta = Math.abs(b.lotDiff) - Math.abs(a.lotDiff);
+    if (diffDelta !== 0) return diffDelta;
+    const pctDelta = (b.changePercent ?? 0) - (a.changePercent ?? 0);
+    if (pctDelta !== 0) return pctDelta;
+    return b.currentLot - a.currentLot;
+  });
+
+  let totalPreviousLot = 0;
+  let totalPreviousOrders = 0;
+  prevMap.forEach((entry) => {
+    totalPreviousLot += entry.lot;
+    totalPreviousOrders += entry.orders;
+  });
+
+  let totalCurrentLot = 0;
+  let totalCurrentOrders = 0;
+  currMap.forEach((entry) => {
+    totalCurrentLot += entry.lot;
+    totalCurrentOrders += entry.orders;
+  });
+
+  const totalLotDiff = totalCurrentLot - totalPreviousLot;
+  let overallChangeType = "unchanged";
+  let overallChangePercent = 0;
+
+  if (totalPreviousLot <= 0 && totalCurrentLot > 0) {
+    overallChangeType = "new";
+    overallChangePercent = null;
+  } else if (totalCurrentLot > totalPreviousLot) {
+    overallChangeType = "growth";
+    overallChangePercent = Math.round(
+      ((totalCurrentLot - totalPreviousLot) / totalPreviousLot) * 100,
+    );
+  } else if (totalCurrentLot < totalPreviousLot) {
+    overallChangeType = "decline";
+    overallChangePercent = Math.round(
+      ((totalPreviousLot - totalCurrentLot) / totalPreviousLot) * 100,
+    );
+  }
+
+  return {
+    items,
+    summary: {
+      totalPreviousLot,
+      totalCurrentLot,
+      totalLotDiff,
+      totalPreviousOrders,
+      totalCurrentOrders,
+      overallChangeType,
+      overallChangePercent,
+      declinedCount,
+      growthCount,
+      newCount,
+      unchangedCount,
+      hasPreviousData: previousOrders.length > 0,
+    },
+  };
+}
+
 function buildDecliningCustomers(
   currentOrders,
   previousOrders,
@@ -360,6 +570,7 @@ const getAnalytics = asyncHandler(async (req, res) => {
 
   const orderSelect = {
     id: true,
+    fyStartYear: true,
     orderDate: true,
     status: true,
     commissionAmount: true,
@@ -388,17 +599,28 @@ const getAnalytics = asyncHandler(async (req, res) => {
     },
   };
 
-  const fyOrders = await prisma.order.findMany({
-    where: {
-      userId: req.user.userId,
-      fyStartYear: requestedFyStart,
-      orderDate: {
-        gte: fyBounds.start,
-        lte: fyBounds.end,
+  const [fyOrders, priorOrdersRaw] = await Promise.all([
+    prisma.order.findMany({
+      where: {
+        userId: req.user.userId,
+        fyStartYear: requestedFyStart,
+        orderDate: {
+          gte: fyBounds.start,
+          lte: fyBounds.end,
+        },
       },
-    },
-    select: orderSelect,
-  });
+      select: orderSelect,
+    }),
+    prisma.order.findMany({
+      where: {
+        userId: req.user.userId,
+        fyStartYear: {
+          lt: requestedFyStart,
+        },
+      },
+      select: orderSelect,
+    }),
+  ]);
 
   const fyMonths = getFinancialYearMonths(requestedFyStart);
 
@@ -450,6 +672,189 @@ const getAnalytics = asyncHandler(async (req, res) => {
     );
   }
 
+  // Group all historical & requested FY orders by fyStartYear and IST FY month index (0=Apr .. 11=Mar)
+  const previousFyStart = requestedFyStart - 1;
+  const ordersByFy = new Map();
+  ordersByFy.set(requestedFyStart, []);
+  fyOrders.forEach((order) => {
+    const parts = getIstDateParts(order.orderDate);
+    const fyIdx = getFyMonthIndexFromParts(parts, requestedFyStart);
+    ordersByFy.get(requestedFyStart).push({ order, parts, fyIdx });
+  });
+
+  priorOrdersRaw.forEach((order) => {
+    const fy = Number(order.fyStartYear);
+    if (!Number.isInteger(fy) || fy >= requestedFyStart) return;
+    const parts = getIstDateParts(order.orderDate);
+    const fyIdx = getFyMonthIndexFromParts(parts, fy);
+    if (fyIdx < 0 || fyIdx > 11) return;
+    if (!ordersByFy.has(fy)) {
+      ordersByFy.set(fy, []);
+    }
+    ordersByFy.get(fy).push({ order, parts, fyIdx });
+  });
+
+  const historyFysSorted = [...ordersByFy.keys()].sort((a, b) => a - b);
+  const nowIst = getIstDateParts(now);
+  const currentFyIst = nowIst.month >= 4 ? nowIst.year : nowIst.year - 1;
+  const isOngoingFy = requestedFyStart === currentFyIst;
+  const isFutureFy = requestedFyStart > currentFyIst;
+
+  let ytdCutoffOffset = 11;
+  let ytdCutoffDay = 31;
+  if (isFutureFy) {
+    ytdCutoffOffset = -1;
+    ytdCutoffDay = 0;
+  } else if (isOngoingFy) {
+    ytdCutoffOffset = getFyMonthIndexFromParts(nowIst, requestedFyStart);
+    ytdCutoffDay = nowIst.day;
+  }
+
+  const filterYtdOrders = (fyEntries) =>
+    (fyEntries || [])
+      .filter(
+        ({ fyIdx, parts }) =>
+          fyIdx >= 0 &&
+          (fyIdx < ytdCutoffOffset ||
+            (fyIdx === ytdCutoffOffset && parts.day <= ytdCutoffDay)),
+      )
+      .map(({ order }) => order);
+
+  const filterMonthOrders = (fyEntries, targetFyIdx) =>
+    (fyEntries || [])
+      .filter(({ fyIdx }) => fyIdx === targetFyIdx)
+      .map(({ order }) => order);
+
+  const currFyYtdOrders = isOngoingFy
+    ? filterYtdOrders(ordersByFy.get(requestedFyStart))
+    : fyOrders;
+  const prevFyYtdOrders = filterYtdOrders(ordersByFy.get(previousFyStart));
+  const prevFyAllOrders = (ordersByFy.get(previousFyStart) || []).map(
+    ({ order }) => order,
+  );
+
+  const ytdYearlyBuckets = historyFysSorted.map((fy) => ({
+    fyStartYear: fy,
+    fyLabel: getFinancialYearLabel(fy),
+    shortLabel: getShortFyLabel(fy),
+    orders:
+      fy === requestedFyStart && !isOngoingFy
+        ? fyOrders
+        : filterYtdOrders(ordersByFy.get(fy)),
+  }));
+
+  const fullYearlyBuckets = historyFysSorted.map((fy) => ({
+    fyStartYear: fy,
+    fyLabel: getFinancialYearLabel(fy),
+    shortLabel: getShortFyLabel(fy),
+    orders:
+      fy === requestedFyStart && isOngoingFy
+        ? currFyYtdOrders
+        : (ordersByFy.get(fy) || []).map(({ order }) => order),
+  }));
+
+  const ytdComparison = buildCustomerComparison(
+    currFyYtdOrders,
+    prevFyYtdOrders,
+    ytdYearlyBuckets,
+  );
+
+  const fullPastComparison = buildCustomerComparison(
+    currFyYtdOrders,
+    prevFyAllOrders,
+    fullYearlyBuckets,
+  );
+
+  const yoyMonths = elapsedMonths.map((m, idx) => {
+    const prevDate = new Date(previousFyStart, 3 + idx, 1);
+    const prevMonthLabel = formatMonthLabel(prevDate);
+    const currMonthOrders = ordersByMonth.get(m.key) || [];
+    const prevMonthOrders = filterMonthOrders(ordersByFy.get(previousFyStart), idx);
+    const monthYearlyBuckets = historyFysSorted.map((fy) => ({
+      fyStartYear: fy,
+      fyLabel: getFinancialYearLabel(fy),
+      shortLabel: getShortFyLabel(fy),
+      orders: filterMonthOrders(ordersByFy.get(fy), idx),
+    }));
+    const comparison = buildCustomerComparison(
+      currMonthOrders,
+      prevMonthOrders,
+      monthYearlyBuckets,
+    );
+    return {
+      key: m.key,
+      label: `${m.label} (vs ${prevMonthLabel})`,
+      currLabel: m.label,
+      prevLabel: prevMonthLabel,
+      ...comparison,
+    };
+  });
+
+  const momMonths = [];
+  for (let i = 1; i < elapsedMonths.length; i += 1) {
+    const curr = elapsedMonths[i];
+    const prev = elapsedMonths[i - 1];
+    const comparison = buildCustomerComparison(
+      ordersByMonth.get(curr.key) || [],
+      ordersByMonth.get(prev.key) || [],
+      [],
+    );
+    momMonths.push({
+      key: curr.key,
+      label: `${curr.label} (vs ${prev.label})`,
+      currLabel: curr.label,
+      prevLabel: prev.label,
+      ...comparison,
+    });
+  }
+
+  const customerPerformance = {
+    isOngoingFy,
+    requestedFyStart,
+    requestedFyLabel: getFinancialYearLabel(requestedFyStart),
+    previousFyStart,
+    previousFyLabel: getFinancialYearLabel(previousFyStart),
+    hasPreviousFyOrders: prevFyAllOrders.length > 0,
+    availableHistoryFys: historyFysSorted.map((fy) => ({
+      fyStartYear: fy,
+      fyLabel: getFinancialYearLabel(fy),
+      shortLabel: getShortFyLabel(fy),
+    })),
+    ytdWindow: {
+      currLabel: isFutureFy
+        ? `FY ${getFinancialYearLabel(requestedFyStart)}`
+        : formatDayMonthRangeLabel(
+            requestedFyStart,
+            ytdCutoffOffset,
+            ytdCutoffDay,
+            !isOngoingFy,
+          ),
+      prevLabel: isFutureFy
+        ? `FY ${getFinancialYearLabel(previousFyStart)}`
+        : formatDayMonthRangeLabel(
+            previousFyStart,
+            ytdCutoffOffset,
+            ytdCutoffDay,
+            !isOngoingFy,
+          ),
+      ...ytdComparison,
+    },
+    fullYearVsPastFull: {
+      currLabel: isOngoingFy
+        ? formatDayMonthRangeLabel(
+            requestedFyStart,
+            ytdCutoffOffset,
+            ytdCutoffDay,
+            false,
+          )
+        : `FY ${getFinancialYearLabel(requestedFyStart)}`,
+      prevLabel: `Full FY ${getFinancialYearLabel(previousFyStart)}`,
+      ...fullPastComparison,
+    },
+    yoyMonths,
+    momMonths,
+  };
+
   // Determine default active month key
   const currentMonthKey = formatMonthKey(now);
   let defaultMonthKey = "all";
@@ -490,6 +895,7 @@ const getAnalytics = asyncHandler(async (req, res) => {
     topCustomers,
     topManufacturers,
     decliningCustomers,
+    customerPerformance,
     commissionTrend,
     keyMetrics,
   });
