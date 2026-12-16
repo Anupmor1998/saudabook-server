@@ -129,16 +129,16 @@ function buildTopParties(orders, partyKey, limit = 10) {
 }
 
 const INDIA_TIME_ZONE = "Asia/Kolkata";
+const IST_DATE_PARTS_FORMATTER = new Intl.DateTimeFormat("en-IN", {
+  timeZone: INDIA_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
 
 function getIstDateParts(dateValue) {
   const date = dateValue instanceof Date ? dateValue : new Date(dateValue);
-  const formatter = new Intl.DateTimeFormat("en-IN", {
-    timeZone: INDIA_TIME_ZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  const parts = formatter.formatToParts(date);
+  const parts = IST_DATE_PARTS_FORMATTER.formatToParts(date);
   return {
     year: Number(parts.find((part) => part.type === "year")?.value),
     month: Number(parts.find((part) => part.type === "month")?.value),
@@ -252,16 +252,19 @@ function buildCustomerComparison(currentOrders, previousOrders, yearlyBuckets = 
       unchangedCount += 1;
     }
 
-    const yearlyHistory = aggregatedYearly.map((yr) => {
-      const yrEntry = yr.map.get(customerId);
-      return {
-        fyStartYear: yr.fyStartYear,
-        fyLabel: yr.fyLabel,
-        shortLabel: yr.shortLabel,
-        lot: yrEntry ? yrEntry.lot : 0,
-        orders: yrEntry ? yrEntry.orders : 0,
-      };
-    });
+    const yearlyHistory =
+      aggregatedYearly.length >= 3
+        ? aggregatedYearly.map((yr) => {
+            const yrEntry = yr.map.get(customerId);
+            return {
+              fyStartYear: yr.fyStartYear,
+              fyLabel: yr.fyLabel,
+              shortLabel: yr.shortLabel,
+              lot: yrEntry ? yrEntry.lot : 0,
+              orders: yrEntry ? yrEntry.orders : 0,
+            };
+          })
+        : [];
 
     items.push({
       id: customerId,
@@ -553,7 +556,7 @@ function buildKeyMetrics(orders) {
 const getAnalytics = asyncHandler(async (req, res) => {
   const requestedFyStart = req.query?.fyStartYear
     ? Number(req.query.fyStartYear)
-    : getFinancialYearStartYear();
+    : req.user.selectedFinancialYearStart ?? getFinancialYearStartYear();
 
   if (!Number.isInteger(requestedFyStart)) {
     throw new AppError("fyStartYear must be a valid financial year start", 400);
@@ -599,6 +602,25 @@ const getAnalytics = asyncHandler(async (req, res) => {
     },
   };
 
+  const priorOrderSelect = {
+    fyStartYear: true,
+    orderDate: true,
+    status: true,
+    lot: true,
+    quantity: true,
+    processedQuantity: true,
+    quantityUnit: true,
+    lotMeters: true,
+    customerId: true,
+    customer: {
+      select: {
+        id: true,
+        firmName: true,
+        name: true,
+      },
+    },
+  };
+
   const [fyOrders, priorOrdersRaw] = await Promise.all([
     prisma.order.findMany({
       where: {
@@ -618,7 +640,7 @@ const getAnalytics = asyncHandler(async (req, res) => {
           lt: requestedFyStart,
         },
       },
-      select: orderSelect,
+      select: priorOrderSelect,
     }),
   ]);
 

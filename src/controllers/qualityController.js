@@ -88,19 +88,43 @@ const listQualities = asyncHandler(async (req, res) => {
     ...(searchWhere || {}),
   };
 
-  const qualities = await prisma.quality.findMany({
-    where,
-    orderBy: { [sortBy]: sortOrder },
-    skip: pagination.skip,
-    take: pagination.take,
-    include: {
-      _count: {
-        select: {
-          orders: true,
+  if (!pagination.enabled) {
+    const qualities = await prisma.quality.findMany({
+      where,
+      orderBy: { [sortBy]: sortOrder },
+      include: {
+        _count: {
+          select: {
+            orders: true,
+          },
         },
       },
-    },
-  });
+    });
+    return res.json(
+      qualities.map((quality) => ({
+        ...quality,
+        orderCount: quality._count?.orders || 0,
+        _count: undefined,
+      })),
+    );
+  }
+
+  const [qualities, total] = await Promise.all([
+    prisma.quality.findMany({
+      where,
+      orderBy: { [sortBy]: sortOrder },
+      skip: pagination.skip,
+      take: pagination.take,
+      include: {
+        _count: {
+          select: {
+            orders: true,
+          },
+        },
+      },
+    }),
+    prisma.quality.count({ where }),
+  ]);
 
   const normalizedQualities = qualities.map((quality) => ({
     ...quality,
@@ -108,11 +132,6 @@ const listQualities = asyncHandler(async (req, res) => {
     _count: undefined,
   }));
 
-  if (!pagination.enabled) {
-    return res.json(normalizedQualities);
-  }
-
-  const total = await prisma.quality.count({ where });
   return res.json(buildPaginatedResponse(normalizedQualities, total, pagination.page, pagination.limit));
 });
 

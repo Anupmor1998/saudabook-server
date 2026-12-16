@@ -160,34 +160,42 @@ async function resolvePartyLotMeters({ db, userId, customerId, manufacturerId })
     return avg !== null ? { lotMeters: avg, sampleSize: rows.length } : null;
   };
 
-  if (customerId && manufacturerId) {
-    const pairMatch = await fetchCompletedLotOrders({ customerId, manufacturerId });
-    if (pairMatch) {
-      return {
-        ...pairMatch,
-        source: "CUSTOMER_MANUFACTURER_AVG",
-      };
-    }
+  const samePartyTask =
+    customerId && manufacturerId
+      ? fetchCompletedLotOrders({ customerId, manufacturerId })
+      : Promise.resolve(null);
+  const manufacturerTask = manufacturerId
+    ? fetchCompletedLotOrders({ manufacturerId })
+    : Promise.resolve(null);
+  const customerTask = customerId
+    ? fetchCompletedLotOrders({ customerId })
+    : Promise.resolve(null);
+
+  const [pairMatch, mfrMatch, custMatch] = await Promise.all([
+    samePartyTask,
+    manufacturerTask,
+    customerTask,
+  ]);
+
+  if (pairMatch) {
+    return {
+      ...pairMatch,
+      source: "CUSTOMER_MANUFACTURER_AVG",
+    };
   }
 
-  if (manufacturerId) {
-    const mfrMatch = await fetchCompletedLotOrders({ manufacturerId });
-    if (mfrMatch) {
-      return {
-        ...mfrMatch,
-        source: "MANUFACTURER_AVG",
-      };
-    }
+  if (mfrMatch) {
+    return {
+      ...mfrMatch,
+      source: "MANUFACTURER_AVG",
+    };
   }
 
-  if (customerId) {
-    const custMatch = await fetchCompletedLotOrders({ customerId });
-    if (custMatch) {
-      return {
-        ...custMatch,
-        source: "CUSTOMER_AVG",
-      };
-    }
+  if (custMatch) {
+    return {
+      ...custMatch,
+      source: "CUSTOMER_AVG",
+    };
   }
 
   return {
@@ -738,7 +746,7 @@ const createOrder = asyncHandler(async (req, res) => {
   for (let attempt = 0; attempt < ORDER_NO_RETRY_LIMIT; attempt += 1) {
     try {
       order = await prisma.$transaction(async (tx) => {
-        const [customer, manufacturer] = await Promise.all([
+        const [customer, manufacturer, qualityId, nextOrderNo] = await Promise.all([
           tx.customer.findFirst({
             where: { id: customerId, userId },
             select: {
@@ -757,6 +765,8 @@ const createOrder = asyncHandler(async (req, res) => {
               commissionLotRate: true,
             },
           }),
+          resolveQualityId(tx, userId, qualityName),
+          getNextOrderNo(tx, userId, fyStartYear),
         ]);
 
         if (!customer) {
@@ -766,7 +776,6 @@ const createOrder = asyncHandler(async (req, res) => {
           throw new AppError("manufacturer not found", 404);
         }
 
-        const qualityId = await resolveQualityId(tx, userId, qualityName);
         const shouldResolvePartyLotMeters =
           parsedLotMeters === undefined &&
           (needsLotMetersBasis(normalizedQuantityUnit, customer, manufacturer) ||
@@ -789,7 +798,6 @@ const createOrder = asyncHandler(async (req, res) => {
           manufacturer,
           resolvedLotBasis
         );
-        const nextOrderNo = await getNextOrderNo(tx, userId, fyStartYear);
 
         const createdOrder = await tx.order.create({
           data: {
@@ -1934,7 +1942,8 @@ function matchesActivitySearch(activity, searchField, search) {
 
 const listOrderActivities = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
-  const selectedFinancialYearStart = await getSelectedFinancialYearStartForUser(userId);
+  const selectedFinancialYearStart =
+    req.user.selectedFinancialYearStart ?? (await getSelectedFinancialYearStartForUser(userId));
   const pagination = parsePagination(req.query);
   const { sortBy, sortOrder } = parseSort(req.query, ORDER_ACTIVITY_SORT_FIELDS, "createdAt", "desc");
   const search = normalizeSearch(req.query.search);
@@ -1953,41 +1962,72 @@ const listOrderActivities = asyncHandler(async (req, res) => {
   if (orderNoFilter !== null && !Number.isFinite(orderNoFilter)) {
     throw new AppError("orderNo must be a valid number", 400);
   }
-  const activities = await prisma.orderActivity.findMany({
-    where: { userId },
-    orderBy: [{ [sortBy]: sortOrder }],
-    include: {
-      user: {
-        select: { id: true, name: true, email: true },
-      },
-      order: {
-        include: {
-          customer: true,
-          manufacturer: true,
-          quality: true,
-        },
+
+  const activityWhere = {
+    userId,
+    ...(actionFilter ? { action: actionFilter } : {}),
+    ...(fromDate || toDate
+      ? {
+          createdAt: {
+            ...(fromDate ? { gte: fromDate } : {}),
+            ...(toDate ? { lte: toDate } : {}),
+          },
+        }
+      : {}),
+    order: {
+      fyStartYear: selectedFinancialYearStart,
+      ...(orderNoFilter !== null ? { orderNo: orderNoFilter } : {}),
+    },
+  };
+
+  const activityInclude = {
+    user: {
+      select: { id: true, name: true, email: true },
+    },
+    order: {
+      include: {
+        customer: true,
+        manufacturer: true,
+        quality: true,
       },
     },
+  };
+
+  if (!search && pagination.enabled) {
+    const [activities, total] = await Promise.all([
+      prisma.orderActivity.findMany({
+        where: activityWhere,
+        orderBy: [{ [sortBy]: sortOrder }],
+        skip: pagination.skip,
+        take: pagination.take,
+        include: activityInclude,
+      }),
+      prisma.orderActivity.count({ where: activityWhere }),
+    ]);
+
+    const normalized = activities.map((activity) => ({
+      id: activity.id,
+      action: activity.action,
+      beforeData: activity.beforeData,
+      afterData: activity.afterData,
+      metadata: activity.metadata,
+      createdAt: activity.createdAt,
+      user: activity.user,
+      order: activity.order,
+    }));
+
+    return res.json(buildPaginatedResponse(normalized, total, pagination.page, pagination.limit));
+  }
+
+  const activities = await prisma.orderActivity.findMany({
+    where: activityWhere,
+    orderBy: [{ [sortBy]: sortOrder }],
+    include: activityInclude,
   });
 
-  const filtered = activities.filter((activity) => {
-    if (activity.order?.fyStartYear !== selectedFinancialYearStart) {
-      return false;
-    }
-    if (actionFilter && String(activity.action || "").toUpperCase() !== actionFilter) {
-      return false;
-    }
-    if (fromDate && activity.createdAt < fromDate) {
-      return false;
-    }
-    if (toDate && activity.createdAt > toDate) {
-      return false;
-    }
-    if (orderNoFilter !== null && activity.order?.orderNo !== orderNoFilter) {
-      return false;
-    }
-    return matchesActivitySearch(activity, searchField, search);
-  });
+  const filtered = activities.filter((activity) =>
+    matchesActivitySearch(activity, searchField, search)
+  );
 
   const normalized = filtered.map((activity) => ({
     id: activity.id,

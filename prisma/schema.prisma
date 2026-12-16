@@ -89,6 +89,8 @@ model SubscriptionPayment {
 
   @@index([userId])
   @@index([couponId])
+  @@index([userId, status, couponId])
+  @@index([userId, createdAt])
 }
 
 model PasswordResetToken {
@@ -124,6 +126,7 @@ model Customer {
 
   @@unique([userId, gstNo])
   @@index([userId])
+  @@index([userId, createdAt])
 }
 
 model Manufacturer {
@@ -145,6 +148,7 @@ model Manufacturer {
   paymentEntries    PaymentEntry[]
 
   @@index([userId])
+  @@index([userId, createdAt])
 }
 
 model Quality {
@@ -216,6 +220,12 @@ model Order {
   @@index([userId, customerId, orderDate])
   @@index([userId, fyStartYear, status, orderDate])
   @@index([userId, fyStartYear, createdAt])
+  @@index([userId, fyStartYear, orderDate, orderNo])
+  @@index([userId, manufacturerId, orderDate])
+  @@index([userId, customerId, status, orderDate])
+  @@index([userId, manufacturerId, quantityUnit, status, orderDate])
+  @@index([userId, qualityId, status])
+  @@index([userId, carriedForwardFromOrderId])
 }
 
 model OrderActivity {
@@ -234,6 +244,9 @@ model OrderActivity {
   @@index([orderId])
   @@index([action])
   @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([userId, orderId, createdAt])
+  @@index([userId, action, createdAt])
 }
 
 model PaymentReceipt {
@@ -254,6 +267,7 @@ model PaymentReceipt {
   @@unique([userId, fyStartYear, serialNo])
   @@index([userId])
   @@index([userId, fyStartYear])
+  @@index([userId, fyStartYear, date])
 }
 
 model PendingPayment {
@@ -288,6 +302,9 @@ model PendingPayment {
   @@index([userId])
   @@index([userId, fyStartYear])
   @@index([status])
+  @@index([userId, fyStartYear, status, createdAt])
+  @@index([userId, fyStartYear, status, dueDate])
+  @@index([userId, status, balanceAmount])
 }
 
 enum QuantityUnit {
@@ -448,6 +465,11 @@ model PaymentEntry {
   @@index([userId, fyStartYear])
   @@index([customerId])
   @@index([manufacturerId])
+  @@index([userId, fyStartYear, date, serialNo])
+  @@index([userId, fyStartYear, partyType, manufacturerId])
+  @@index([userId, fyStartYear, partyType, adjustedAgainst, customerId])
+  @@index([userId, customerId, partyType, adjustedAgainst, isFullySettled])
+  @@index([userId, partyType, manufacturerId, date])
 }
 
 model PaymentOrderAllocation {
@@ -517,6 +539,8 @@ model SupportTicket {
   @@index([category])
   @@index([priority])
   @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([status, priority])
 }
 
 model CustomerQuality {
@@ -595,6 +619,8 @@ model Coupon {
   @@index([targetAudience])
   @@index([showBanner])
   @@index([expiresAt])
+  @@index([isActive, isPublic, expiresAt])
+  @@index([isActive, showBanner, expiresAt])
 }
 
 model VerificationOtp {

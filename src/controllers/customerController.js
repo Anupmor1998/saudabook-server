@@ -512,22 +512,31 @@ const listCustomers = asyncHandler(async (req, res) => {
     );
   }
 
-  const customers = await prisma.customer.findMany({
-    ...findOptions,
-    skip: pagination.skip,
-    take: pagination.take,
-  });
+  if (!pagination.enabled) {
+    const customers = await prisma.customer.findMany(findOptions);
+    return res.json(
+      customers.map((customer) => ({
+        ...customer,
+        duplicateCount: duplicateStats.duplicateCounts[customer.id] || 0,
+        hasDuplicate: Boolean(duplicateStats.duplicateCounts[customer.id]),
+      })),
+    );
+  }
+
+  const [customers, total] = await Promise.all([
+    prisma.customer.findMany({
+      ...findOptions,
+      skip: pagination.skip,
+      take: pagination.take,
+    }),
+    prisma.customer.count({ where }),
+  ]);
   const enrichedCustomers = customers.map((customer) => ({
     ...customer,
     duplicateCount: duplicateStats.duplicateCounts[customer.id] || 0,
     hasDuplicate: Boolean(duplicateStats.duplicateCounts[customer.id]),
   }));
 
-  if (!pagination.enabled) {
-    return res.json(enrichedCustomers);
-  }
-
-  const total = await prisma.customer.count({ where });
   return res.json(buildPaginatedResponse(enrichedCustomers, total, pagination.page, pagination.limit));
 });
 

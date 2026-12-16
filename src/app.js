@@ -1,4 +1,5 @@
 const express = require("express");
+const compression = require("compression");
 const cors = require("cors");
 const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
@@ -39,9 +40,24 @@ app.use(
   }),
 );
 app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.headers["x-no-compression"]) {
+        return false;
+      }
+      if (String(req.originalUrl || "").includes("/support/live")) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  }),
+);
+app.use(
   express.json({
     verify: (req, res, buf) => {
-      req.rawBody = buf.toString("utf-8");
+      if (String(req.originalUrl || "").startsWith("/api/subscription/webhook")) {
+        req.rawBody = buf.toString("utf-8");
+      }
     },
   }),
 );

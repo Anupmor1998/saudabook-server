@@ -180,7 +180,8 @@ function buildPaymentReceiptSearchWhere(searchField, search) {
 
 const listPaymentReceipts = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
-  const selectedFinancialYearStart = await getSelectedFinancialYearStartForUser(userId);
+  const selectedFinancialYearStart =
+    req.user.selectedFinancialYearStart ?? (await getSelectedFinancialYearStartForUser(userId));
   const pagination = parsePagination(req.query);
   const { sortBy, sortOrder } = parseSort(req.query, RECEIPT_SORT_FIELDS, "date", "desc");
   const search = normalizeSearch(req.query.search);
@@ -258,6 +259,21 @@ const listPaymentReceipts = asyncHandler(async (req, res) => {
     },
   };
 
+  if (!useInMemoryNumericSubstringSearch && pagination.enabled) {
+    const [receipts, total] = await Promise.all([
+      prisma.paymentReceipt.findMany({
+        ...queryOptions,
+        skip: pagination.skip,
+        take: pagination.take,
+      }),
+      prisma.paymentReceipt.count({ where }),
+    ]);
+
+    return res.json(
+      buildPaginatedResponse(receipts.map(normalizeReceipt), total, pagination.page, pagination.limit)
+    );
+  }
+
   const receipts = useInMemoryNumericSubstringSearch
     ? await prisma.paymentReceipt.findMany(queryOptions)
     : await prisma.paymentReceipt.findMany({
@@ -299,15 +315,10 @@ const listPaymentReceipts = asyncHandler(async (req, res) => {
     return res.json(normalized);
   }
 
-  if (useInMemoryNumericSubstringSearch) {
-    const paginated = normalized.slice(pagination.skip, pagination.skip + pagination.take);
-    return res.json(
-      buildPaginatedResponse(paginated, normalized.length, pagination.page, pagination.limit)
-    );
-  }
-
-  const total = await prisma.paymentReceipt.count({ where });
-  return res.json(buildPaginatedResponse(normalized, total, pagination.page, pagination.limit));
+  const paginated = normalized.slice(pagination.skip, pagination.skip + pagination.take);
+  return res.json(
+    buildPaginatedResponse(paginated, normalized.length, pagination.page, pagination.limit)
+  );
 });
 
 const getPaymentReceiptById = asyncHandler(async (req, res) => {

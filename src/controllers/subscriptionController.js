@@ -998,24 +998,37 @@ const getInAppReminders = asyncHandler(async (req, res) => {
     });
   }
 
-  // 2. Pending customer brokerage balance reminder
-  const pendingCount = await prisma.pendingPayment.count({
-    where: {
-      userId,
-      status: { not: "PAID" },
-      balanceAmount: { gt: 0 },
-    },
-  });
-
-  if (pendingCount > 0) {
-    const pendingAgg = await prisma.pendingPayment.aggregate({
+  // 2. Fetch pending brokerage aggregate, pending trade orders count, and active public coupons concurrently
+  const now = new Date();
+  const [pendingAgg, pendingOrdersCount, publicCoupons] = await Promise.all([
+    prisma.pendingPayment.aggregate({
       where: {
         userId,
         status: { not: "PAID" },
         balanceAmount: { gt: 0 },
       },
+      _count: { id: true },
       _sum: { balanceAmount: true },
-    });
+    }),
+    prisma.order.count({
+      where: {
+        userId,
+        status: "PENDING",
+      },
+    }),
+    prisma.coupon.findMany({
+      where: {
+        isActive: true,
+        isPublic: true,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      orderBy: [{ discountValue: "desc" }, { createdAt: "desc" }],
+      take: 3,
+    }),
+  ]);
+
+  const pendingCount = pendingAgg?._count?.id || 0;
+  if (pendingCount > 0) {
     const totalPending = Math.round(Number(pendingAgg._sum.balanceAmount || 0));
     reminders.push({
       id: "pending-payments",
@@ -1030,13 +1043,6 @@ const getInAppReminders = asyncHandler(async (req, res) => {
   }
 
   // 3. Orders in progress reminder
-  const pendingOrdersCount = await prisma.order.count({
-    where: {
-      userId,
-      status: "PENDING",
-    },
-  });
-
   if (pendingOrdersCount > 0) {
     reminders.push({
       id: "pending-orders",
@@ -1049,18 +1055,6 @@ const getInAppReminders = asyncHandler(async (req, res) => {
       createdAt: new Date().toISOString(),
     });
   }
-
-  // 4. Active Public Offers & Discount Coupons (strictly exclude private coupons)
-  const now = new Date();
-  const publicCoupons = await prisma.coupon.findMany({
-    where: {
-      isActive: true,
-      isPublic: true,
-      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-    },
-    orderBy: [{ discountValue: "desc" }, { createdAt: "desc" }],
-    take: 3,
-  });
 
   // Filter out any coupon whose global max uses limit has already been exhausted
   const availablePublicCoupons = publicCoupons.filter(

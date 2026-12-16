@@ -370,23 +370,35 @@ const listManufacturers = asyncHandler(async (req, res) => {
     ...(searchWhere || {}),
   };
 
-  const manufacturers = await prisma.manufacturer.findMany({
-    where,
-    orderBy: { [sortBy]: sortOrder },
-    skip: pagination.skip,
-    take: pagination.take,
-  });
+  if (!pagination.enabled) {
+    const manufacturers = await prisma.manufacturer.findMany({
+      where,
+      orderBy: { [sortBy]: sortOrder },
+    });
+    return res.json(
+      manufacturers.map((manufacturer) => ({
+        ...manufacturer,
+        duplicateCount: duplicateStats.duplicateCounts[manufacturer.id] || 0,
+        hasDuplicate: Boolean(duplicateStats.duplicateCounts[manufacturer.id]),
+      })),
+    );
+  }
+
+  const [manufacturers, total] = await Promise.all([
+    prisma.manufacturer.findMany({
+      where,
+      orderBy: { [sortBy]: sortOrder },
+      skip: pagination.skip,
+      take: pagination.take,
+    }),
+    prisma.manufacturer.count({ where }),
+  ]);
   const enrichedManufacturers = manufacturers.map((manufacturer) => ({
     ...manufacturer,
     duplicateCount: duplicateStats.duplicateCounts[manufacturer.id] || 0,
     hasDuplicate: Boolean(duplicateStats.duplicateCounts[manufacturer.id]),
   }));
 
-  if (!pagination.enabled) {
-    return res.json(enrichedManufacturers);
-  }
-
-  const total = await prisma.manufacturer.count({ where });
   return res.json(
     buildPaginatedResponse(enrichedManufacturers, total, pagination.page, pagination.limit)
   );

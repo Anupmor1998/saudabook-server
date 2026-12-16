@@ -150,12 +150,74 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
     throw new AppError("fyStartYear must be a valid financial year start", 400);
   }
 
-  const availableFinancialYearsRaw = await prisma.order.findMany({
-    where: { userId: req.user.userId },
-    distinct: ["fyStartYear"],
-    orderBy: { fyStartYear: "asc" },
-    select: { fyStartYear: true },
-  });
+  const selectedFinancialYearStart = requestedFinancialYearStart;
+  const fyBounds = getFinancialYearBounds(selectedFinancialYearStart);
+  const anchorDate = getAnchorDate(fyBounds);
+  const { buckets: dailyBuckets, counts: dailyCounts } = buildDailyBuckets(anchorDate, fyBounds);
+  const { buckets: monthlyBuckets, counts: monthlyCounts } = buildMonthlyBuckets(
+    anchorDate,
+    fyBounds
+  );
+  const yearlyStart = Math.max(selectedFinancialYearStart - 4, APP_INCEPTION_FY_START_YEAR);
+
+  const [availableFinancialYearsRaw, fyOrders, yearlyOrdersSource] = await Promise.all([
+    prisma.order.findMany({
+      where: { userId: req.user.userId },
+      distinct: ["fyStartYear"],
+      orderBy: { fyStartYear: "asc" },
+      select: { fyStartYear: true },
+    }),
+    prisma.order.findMany({
+      where: {
+        userId: req.user.userId,
+        fyStartYear: selectedFinancialYearStart,
+        orderDate: {
+          gte: fyBounds.start,
+          lte: anchorDate,
+        },
+      },
+      select: {
+        id: true,
+        customerId: true,
+        orderDate: true,
+        status: true,
+        commissionAmount: true,
+        lot: true,
+        quantity: true,
+        processedQuantity: true,
+        processedMeter: true,
+        quantityUnit: true,
+        lotMeters: true,
+        manufacturerId: true,
+        manufacturerCommissionAmount: true,
+        paymentOrderAllocations: {
+          select: {
+            allocatedAmount: true,
+            isSettled: true,
+          },
+        },
+      },
+    }),
+    prisma.order.findMany({
+      where: {
+        userId: req.user.userId,
+        fyStartYear: {
+          gte: yearlyStart,
+          lte: selectedFinancialYearStart,
+        },
+      },
+      select: {
+        fyStartYear: true,
+        status: true,
+        lot: true,
+        quantity: true,
+        processedQuantity: true,
+        quantityUnit: true,
+        lotMeters: true,
+      },
+    }),
+  ]);
+
   const availableFinancialYears = Array.from(
     new Set([
       ...availableFinancialYearsRaw.map((row) => row.fyStartYear),
@@ -165,47 +227,6 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
   )
     .filter((fy) => Number(fy) >= APP_INCEPTION_FY_START_YEAR)
     .sort((a, b) => a - b);
-
-  const selectedFinancialYearStart = requestedFinancialYearStart;
-  const fyBounds = getFinancialYearBounds(selectedFinancialYearStart);
-  const anchorDate = getAnchorDate(fyBounds);
-  const { buckets: dailyBuckets, counts: dailyCounts } = buildDailyBuckets(anchorDate, fyBounds);
-  const { buckets: monthlyBuckets, counts: monthlyCounts } = buildMonthlyBuckets(
-    anchorDate,
-    fyBounds
-  );
-
-  const fyOrders = await prisma.order.findMany({
-    where: {
-      userId: req.user.userId,
-      fyStartYear: selectedFinancialYearStart,
-      orderDate: {
-        gte: fyBounds.start,
-        lte: anchorDate,
-      },
-    },
-    select: {
-      id: true,
-      customerId: true,
-      orderDate: true,
-      status: true,
-      commissionAmount: true,
-      lot: true,
-      quantity: true,
-      processedQuantity: true,
-      processedMeter: true,
-      quantityUnit: true,
-      lotMeters: true,
-      manufacturerId: true,
-      manufacturerCommissionAmount: true,
-      paymentOrderAllocations: {
-        select: {
-          allocatedAmount: true,
-          isSettled: true,
-        },
-      },
-    },
-  });
 
   let pendingOrderCount = 0;
   let completedOrderCount = 0;
@@ -279,25 +300,45 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
     }
   });
 
-  let totalManufacturerPendingCommission = 0;
-  if (mfrCommissionEarnedMap.size > 0) {
-    const mfrPaymentEntries = await prisma.paymentEntry.findMany({
-      where: {
-        userId: req.user.userId,
-        fyStartYear: selectedFinancialYearStart,
-        partyType: "MANUFACTURER",
-        manufacturerId: { in: Array.from(mfrCommissionEarnedMap.keys()) },
-      },
-      select: {
-        manufacturerId: true,
-        amount: true,
-      },
-    });
+  const mfrIds = Array.from(mfrCommissionEarnedMap.keys());
+  const custIds = Array.from(custCommissionUnpaidMap.keys());
 
+  const [mfrPaymentGroups, custPartialPayments] = await Promise.all([
+    mfrIds.length > 0
+      ? prisma.paymentEntry.groupBy({
+          by: ["manufacturerId"],
+          where: {
+            userId: req.user.userId,
+            fyStartYear: selectedFinancialYearStart,
+            partyType: "MANUFACTURER",
+            manufacturerId: { in: mfrIds },
+          },
+          _sum: { amount: true },
+        })
+      : Promise.resolve([]),
+    custIds.length > 0
+      ? prisma.paymentEntry.findMany({
+          where: {
+            userId: req.user.userId,
+            fyStartYear: selectedFinancialYearStart,
+            partyType: "CUSTOMER",
+            adjustedAgainst: "PARTIAL",
+            customerId: { in: custIds },
+          },
+          select: {
+            customerId: true,
+            amount: true,
+            finalSettledAmount: true,
+          },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  let totalManufacturerPendingCommission = 0;
+  if (mfrIds.length > 0) {
     const mfrPaymentMap = new Map();
-    mfrPaymentEntries.forEach((entry) => {
-      const current = mfrPaymentMap.get(entry.manufacturerId) || 0;
-      mfrPaymentMap.set(entry.manufacturerId, current + Number(entry.amount || 0));
+    mfrPaymentGroups.forEach((group) => {
+      mfrPaymentMap.set(group.manufacturerId, Number(group._sum?.amount || 0));
     });
 
     mfrCommissionEarnedMap.forEach((earned, mfrId) => {
@@ -308,22 +349,7 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
   }
 
   let openCustomerPendingCommissionAmount = 0;
-  if (custCommissionUnpaidMap.size > 0) {
-    const custPartialPayments = await prisma.paymentEntry.findMany({
-      where: {
-        userId: req.user.userId,
-        fyStartYear: selectedFinancialYearStart,
-        partyType: "CUSTOMER",
-        adjustedAgainst: "PARTIAL",
-        customerId: { in: Array.from(custCommissionUnpaidMap.keys()) },
-      },
-      select: {
-        customerId: true,
-        amount: true,
-        finalSettledAmount: true,
-      },
-    });
-
+  if (custIds.length > 0) {
     const custOnAccountMap = new Map();
     custPartialPayments.forEach((entry) => {
       if (!entry.customerId) return;
@@ -341,26 +367,6 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
 
   const openPendingCommissionAmount =
     openCustomerPendingCommissionAmount + totalManufacturerPendingCommission;
-
-  const yearlyStart = Math.max(selectedFinancialYearStart - 4, APP_INCEPTION_FY_START_YEAR);
-  const yearlyOrdersSource = await prisma.order.findMany({
-    where: {
-      userId: req.user.userId,
-      fyStartYear: {
-        gte: yearlyStart,
-        lte: selectedFinancialYearStart,
-      },
-    },
-    select: {
-      fyStartYear: true,
-      status: true,
-      lot: true,
-      quantity: true,
-      processedQuantity: true,
-      quantityUnit: true,
-      lotMeters: true,
-    },
-  });
 
   const yearlyMap = new Map();
   for (let fy = yearlyStart; fy <= selectedFinancialYearStart; fy += 1) {

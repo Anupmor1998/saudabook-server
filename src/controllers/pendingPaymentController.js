@@ -135,7 +135,8 @@ function buildPendingPaymentSearchWhere(searchField, search) {
 
 const listPendingPayments = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
-  const selectedFinancialYearStart = await getSelectedFinancialYearStartForUser(userId);
+  const selectedFinancialYearStart =
+    req.user.selectedFinancialYearStart ?? (await getSelectedFinancialYearStartForUser(userId));
   const pagination = parsePagination(req.query);
   const { sortBy, sortOrder } = parseSort(
     req.query,
@@ -205,6 +206,26 @@ const listPendingPayments = asyncHandler(async (req, res) => {
     },
   };
 
+  if (!useInMemoryNumericSubstringSearch && pagination.enabled) {
+    const [rows, total] = await Promise.all([
+      prisma.pendingPayment.findMany({
+        ...queryOptions,
+        skip: pagination.skip,
+        take: pagination.take,
+      }),
+      prisma.pendingPayment.count({ where }),
+    ]);
+
+    const normalized = rows.map((row) =>
+      normalizePendingPayment({
+        ...row,
+        customerId: row.order?.customer?.id || null,
+        customerDisplayName: getCustomerDisplayName(row.order?.customer),
+      })
+    );
+    return res.json(buildPaginatedResponse(normalized, total, pagination.page, pagination.limit));
+  }
+
   const rows = useInMemoryNumericSubstringSearch
     ? await prisma.pendingPayment.findMany(queryOptions)
     : await prisma.pendingPayment.findMany({
@@ -255,15 +276,10 @@ const listPendingPayments = asyncHandler(async (req, res) => {
     return res.json(normalized);
   }
 
-  if (useInMemoryNumericSubstringSearch) {
-    const paginated = normalized.slice(pagination.skip, pagination.skip + pagination.take);
-    return res.json(
-      buildPaginatedResponse(paginated, normalized.length, pagination.page, pagination.limit)
-    );
-  }
-
-  const total = await prisma.pendingPayment.count({ where });
-  return res.json(buildPaginatedResponse(normalized, total, pagination.page, pagination.limit));
+  const paginated = normalized.slice(pagination.skip, pagination.skip + pagination.take);
+  return res.json(
+    buildPaginatedResponse(paginated, normalized.length, pagination.page, pagination.limit)
+  );
 });
 
 const createBulkPendingPaymentReceipt = asyncHandler(async (req, res) => {
