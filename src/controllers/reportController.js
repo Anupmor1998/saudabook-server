@@ -504,9 +504,9 @@ function parsePartyIds(value) {
     .filter(Boolean);
 }
 
-async function getOrderFilters(query, userId) {
+async function getOrderFilters(query, userId, preloadedFyStart) {
   const selectedFinancialYearStart =
-    await getSelectedFinancialYearStartForUser(userId);
+    preloadedFyStart || (await getSelectedFinancialYearStartForUser(userId));
   const where = { userId, fyStartYear: selectedFinancialYearStart };
   const orderDate = buildDateFilter(query);
   if (orderDate) where.orderDate = orderDate;
@@ -1378,7 +1378,11 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
   const status = normalizeStatusFilter(req.query.status);
   const paymentStatus = normalizePaymentStatusFilter(req.query.paymentStatus);
   const groupBy = normalizeGroupByFilter(req.query.groupBy, reportType);
-  const where = await getOrderFilters(req.query, req.user.userId);
+  const where = await getOrderFilters(
+    req.query,
+    req.user.userId,
+    req.user.selectedFinancialYearStart,
+  );
   if (status) {
     if (status === ORDER_STATUS.COMPLETED) {
       where.OR = [
@@ -1410,17 +1414,11 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
   }
 
   const isManufacturerReport = reportType === "manufacturer";
-  const rawOrders = await fetchOrders(where);
-  const selectedParty = await getSelectedReportParty(
-    req.query,
-    reportType,
-    req.user.userId,
-  );
-  const selectedParties = await getSelectedReportParties(
-    req.query,
-    reportType,
-    req.user.userId,
-  );
+  const [rawOrders, selectedParties] = await Promise.all([
+    fetchOrders(where),
+    getSelectedReportParties(req.query, reportType, req.user.userId),
+  ]);
+  const selectedParty = selectedParties.length === 1 ? selectedParties[0] : null;
 
   let baseFileName = "";
   if (selectedParty) {
