@@ -219,6 +219,7 @@ model Order {
   @@index([qualityId])
   @@index([userId, customerId, orderDate])
   @@index([userId, fyStartYear, status, orderDate])
+  @@index([userId, fyStartYear, orderDate])
   @@index([userId, fyStartYear, createdAt])
   @@index([userId, fyStartYear, orderDate, orderNo])
   @@index([userId, manufacturerId, orderDate])

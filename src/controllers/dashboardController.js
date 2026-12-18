@@ -160,7 +160,13 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
   );
   const yearlyStart = Math.max(selectedFinancialYearStart - 4, APP_INCEPTION_FY_START_YEAR);
 
-  const [availableFinancialYearsRaw, fyOrders, yearlyOrdersSource] = await Promise.all([
+  const [
+    availableFinancialYearsRaw,
+    fyOrders,
+    yearlyOrdersSource,
+    mfrPaymentGroups,
+    custPartialPayments,
+  ] = await Promise.all([
     prisma.order.findMany({
       where: { userId: req.user.userId },
       distinct: ["fyStartYear"],
@@ -214,6 +220,28 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
         processedQuantity: true,
         quantityUnit: true,
         lotMeters: true,
+      },
+    }),
+    prisma.paymentEntry.groupBy({
+      by: ["manufacturerId"],
+      where: {
+        userId: req.user.userId,
+        fyStartYear: selectedFinancialYearStart,
+        partyType: "MANUFACTURER",
+      },
+      _sum: { amount: true },
+    }),
+    prisma.paymentEntry.findMany({
+      where: {
+        userId: req.user.userId,
+        fyStartYear: selectedFinancialYearStart,
+        partyType: "CUSTOMER",
+        adjustedAgainst: "PARTIAL",
+      },
+      select: {
+        customerId: true,
+        amount: true,
+        finalSettledAmount: true,
       },
     }),
   ]);
@@ -302,37 +330,6 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
 
   const mfrIds = Array.from(mfrCommissionEarnedMap.keys());
   const custIds = Array.from(custCommissionUnpaidMap.keys());
-
-  const [mfrPaymentGroups, custPartialPayments] = await Promise.all([
-    mfrIds.length > 0
-      ? prisma.paymentEntry.groupBy({
-          by: ["manufacturerId"],
-          where: {
-            userId: req.user.userId,
-            fyStartYear: selectedFinancialYearStart,
-            partyType: "MANUFACTURER",
-            manufacturerId: { in: mfrIds },
-          },
-          _sum: { amount: true },
-        })
-      : Promise.resolve([]),
-    custIds.length > 0
-      ? prisma.paymentEntry.findMany({
-          where: {
-            userId: req.user.userId,
-            fyStartYear: selectedFinancialYearStart,
-            partyType: "CUSTOMER",
-            adjustedAgainst: "PARTIAL",
-            customerId: { in: custIds },
-          },
-          select: {
-            customerId: true,
-            amount: true,
-            finalSettledAmount: true,
-          },
-        })
-      : Promise.resolve([]),
-  ]);
 
   let totalManufacturerPendingCommission = 0;
   if (mfrIds.length > 0) {

@@ -19,6 +19,9 @@ function isOrderCommissionEarned(order) {
 }
 
 function computeLotValue(order) {
+  if (typeof order?._lotValue === "number") {
+    return order._lotValue;
+  }
   const status = String(order?.status || "").toUpperCase();
   const processedQuantity = Number(order?.processedQuantity || 0);
   const unit = String(order?.quantityUnit || "").toUpperCase();
@@ -128,21 +131,15 @@ function buildTopParties(orders, partyKey, limit = 10) {
     }));
 }
 
-const INDIA_TIME_ZONE = "Asia/Kolkata";
-const IST_DATE_PARTS_FORMATTER = new Intl.DateTimeFormat("en-IN", {
-  timeZone: INDIA_TIME_ZONE,
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
+const IST_OFFSET_MS = 330 * 60 * 1000; // Asia/Kolkata is fixed UTC+05:30 (no DST)
 
 function getIstDateParts(dateValue) {
-  const date = dateValue instanceof Date ? dateValue : new Date(dateValue);
-  const parts = IST_DATE_PARTS_FORMATTER.formatToParts(date);
+  const ms = dateValue instanceof Date ? dateValue.getTime() : new Date(dateValue).getTime();
+  const ist = new Date(ms + IST_OFFSET_MS);
   return {
-    year: Number(parts.find((part) => part.type === "year")?.value),
-    month: Number(parts.find((part) => part.type === "month")?.value),
-    day: Number(parts.find((part) => part.type === "day")?.value),
+    year: ist.getUTCFullYear(),
+    month: ist.getUTCMonth() + 1,
+    day: ist.getUTCDate(),
   };
 }
 
@@ -586,20 +583,6 @@ const getAnalytics = asyncHandler(async (req, res) => {
     lotMeters: true,
     customerId: true,
     manufacturerId: true,
-    customer: {
-      select: {
-        id: true,
-        firmName: true,
-        name: true,
-      },
-    },
-    manufacturer: {
-      select: {
-        id: true,
-        firmName: true,
-        name: true,
-      },
-    },
   };
 
   const priorOrderSelect = {
@@ -612,16 +595,9 @@ const getAnalytics = asyncHandler(async (req, res) => {
     quantityUnit: true,
     lotMeters: true,
     customerId: true,
-    customer: {
-      select: {
-        id: true,
-        firmName: true,
-        name: true,
-      },
-    },
   };
 
-  const [fyOrders, priorOrdersRaw] = await Promise.all([
+  const [fyOrdersRaw, priorOrdersRaw, customersList, manufacturersList] = await Promise.all([
     prisma.order.findMany({
       where: {
         userId: req.user.userId,
@@ -642,7 +618,31 @@ const getAnalytics = asyncHandler(async (req, res) => {
       },
       select: priorOrderSelect,
     }),
+    prisma.customer.findMany({
+      where: { userId: req.user.userId },
+      select: { id: true, firmName: true, name: true },
+    }),
+    prisma.manufacturer.findMany({
+      where: { userId: req.user.userId },
+      select: { id: true, firmName: true, name: true },
+    }),
   ]);
+
+  const customerMap = new Map(customersList.map((c) => [c.id, c]));
+  const manufacturerMap = new Map(manufacturersList.map((m) => [m.id, m]));
+
+  const fyOrders = fyOrdersRaw.map((order) => ({
+    ...order,
+    _lotValue: computeLotValue(order),
+    customer: customerMap.get(order.customerId) || null,
+    manufacturer: manufacturerMap.get(order.manufacturerId) || null,
+  }));
+
+  for (let i = 0; i < priorOrdersRaw.length; i += 1) {
+    const order = priorOrdersRaw[i];
+    order._lotValue = computeLotValue(order);
+    order.customer = customerMap.get(order.customerId) || null;
+  }
 
   const fyMonths = getFinancialYearMonths(requestedFyStart);
 
