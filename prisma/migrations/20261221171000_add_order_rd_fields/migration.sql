@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "customerRd" DECIMAL(12, 2);
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "manufacturerRd" DECIMAL(12, 2);

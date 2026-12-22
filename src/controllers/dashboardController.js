@@ -197,6 +197,11 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
         manufacturerId: true,
         manufacturerCommissionAmount: true,
         paymentOrderAllocations: {
+          where: {
+            paymentEntry: {
+              paymentCategory: "COMMISSION",
+            },
+          },
           select: {
             allocatedAmount: true,
             isSettled: true,
@@ -228,6 +233,7 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
         userId: req.user.userId,
         fyStartYear: selectedFinancialYearStart,
         partyType: "MANUFACTURER",
+        paymentCategory: "COMMISSION",
       },
       _sum: { amount: true },
     }),
@@ -236,6 +242,7 @@ const getDashboardSummary = require("../utils/asyncHandler")(async (req, res) =>
         userId: req.user.userId,
         fyStartYear: selectedFinancialYearStart,
         partyType: "CUSTOMER",
+        paymentCategory: "COMMISSION",
         adjustedAgainst: "PARTIAL",
       },
       select: {

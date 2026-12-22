@@ -16,6 +16,30 @@ const {
 const { getFinancialYearStartYear } = require("../utils/financialYear");
 
 const PAYMENT_ENTRY_RETRY_LIMIT = 5;
+const GST_RATE = 0.05;
+
+function normalizePaymentCategory(value) {
+  return String(value || "COMMISSION").toUpperCase() === "RD"
+    ? "RD"
+    : "COMMISSION";
+}
+
+function computeOrderChargeAmount(
+  order,
+  party,
+  paymentCategory = "COMMISSION",
+  partyType = "CUSTOMER",
+) {
+  if (paymentCategory === "RD") {
+    const rd =
+      Number(
+        partyType === "MANUFACTURER" ? order?.manufacturerRd : order?.customerRd,
+      ) || 0;
+    if (rd <= 0) return 0;
+    return roundCurrency(computeMeterValue(order) * rd * (1 + GST_RATE));
+  }
+  return computeOrderFullCommission(order, party);
+}
 
 const getNextSerialNo = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
@@ -38,6 +62,7 @@ const getNextSerialNo = asyncHandler(async (req, res) => {
 const getEligibleOrders = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const { customerId, from, to } = req.query;
+  const paymentCategory = normalizePaymentCategory(req.query.paymentCategory);
 
   if (!customerId) {
     throw new AppError("customerId is required", 400);
@@ -67,6 +92,7 @@ const getEligibleOrders = asyncHandler(async (req, res) => {
       userId,
       customerId,
       status: { notIn: ["CANCELLED", "TRANSFERRED"] },
+      ...(paymentCategory === "RD" ? { customerRd: { gt: 0 } } : {}),
       orderDate: {
         gte: fromDate,
         lte: toDate,
@@ -81,7 +107,9 @@ const getEligibleOrders = asyncHandler(async (req, res) => {
       lot: true,
       lotMeters: true,
       meter: true,
+      processedMeter: true,
       commissionAmount: true,
+      customerRd: true,
       orderDate: true,
       manufacturerFirmName: true,
       quality: {
@@ -96,6 +124,11 @@ const getEligibleOrders = asyncHandler(async (req, res) => {
         },
       },
       paymentOrderAllocations: {
+        where: {
+          paymentEntry: {
+            paymentCategory,
+          },
+        },
         select: {
           paymentEntryId: true,
           allocatedAmount: true,
@@ -109,7 +142,12 @@ const getEligibleOrders = asyncHandler(async (req, res) => {
   const excludeEntryId = req.query.excludePaymentEntryId || null;
 
   const formattedOrders = orders.map((order) => {
-    const commissionAmount = computeOrderFullCommission(order, customer);
+    const commissionAmount = computeOrderChargeAmount(
+      order,
+      customer,
+      paymentCategory,
+      "CUSTOMER",
+    );
     const relevantAllocations = excludeEntryId
       ? order.paymentOrderAllocations.filter(
           (alloc) => alloc.paymentEntryId !== excludeEntryId,
@@ -170,6 +208,7 @@ const getEligibleOrders = asyncHandler(async (req, res) => {
 const createPaymentEntry = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const partyType = String(req.body.partyType || "CUSTOMER").toUpperCase();
+  const paymentCategory = normalizePaymentCategory(req.body.paymentCategory);
   const isManufacturer = partyType === "MANUFACTURER";
 
   const {
@@ -247,6 +286,7 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
               fyStartYear,
               serialNo,
               partyType: "MANUFACTURER",
+              paymentCategory,
               manufacturerId,
               customerId: null,
               date: paymentDate,
@@ -316,10 +356,16 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
         userId,
         customerId,
         status: { notIn: ["CANCELLED", "TRANSFERRED"] },
+        ...(paymentCategory === "RD" ? { customerRd: { gt: 0 } } : {}),
       },
       include: {
         customer: true,
         paymentOrderAllocations: {
+          where: {
+            paymentEntry: {
+              paymentCategory,
+            },
+          },
           select: {
             allocatedAmount: true,
             isSettled: true,
@@ -369,6 +415,7 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
       where: {
         userId,
         customerId,
+        paymentCategory,
         isFullySettled: true,
         orderDateFrom: { lte: toDate },
         orderDateTo: { gte: fromDate },
@@ -394,6 +441,7 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
         userId,
         customerId,
         status: { notIn: ["CANCELLED", "TRANSFERRED"] },
+        ...(paymentCategory === "RD" ? { customerRd: { gt: 0 } } : {}),
         orderDate: {
           gte: fromDate,
           lte: toDate,
@@ -402,6 +450,11 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
       include: {
         customer: true,
         paymentOrderAllocations: {
+          where: {
+            paymentEntry: {
+              paymentCategory,
+            },
+          },
           select: {
             allocatedAmount: true,
             isSettled: true,
@@ -412,7 +465,12 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
 
     if (ordersInRange.length > 0) {
       const unsettledOrders = ordersInRange.filter((ord) => {
-        const commissionAmount = computeOrderFullCommission(ord, ord.customer);
+        const commissionAmount = computeOrderChargeAmount(
+          ord,
+          ord.customer,
+          paymentCategory,
+          "CUSTOMER",
+        );
         const totalAllocated = ord.paymentOrderAllocations.reduce(
           (sum, alloc) => sum + Number(alloc.allocatedAmount || 0),
           0,
@@ -448,6 +506,7 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
             userId,
             fyStartYear,
             serialNo,
+            paymentCategory,
             customerId,
             date: paymentDate,
             paymentMode,
@@ -490,7 +549,12 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
           const allocationForThisOrder = round2(item.allocatedAmount);
           if (allocationForThisOrder <= 0) continue;
 
-          const commissionAmount = computeOrderFullCommission(ord, ord.customer);
+          const commissionAmount = computeOrderChargeAmount(
+            ord,
+            ord.customer,
+            paymentCategory,
+            "CUSTOMER",
+          );
           const prevAllocated = round2(
             ord.paymentOrderAllocations.reduce(
               (sum, alloc) => sum + Number(alloc.allocatedAmount || 0),
@@ -520,7 +584,12 @@ const createPaymentEntry = asyncHandler(async (req, res) => {
         for (let i = 0; i < ordersToAllocate.length; i += 1) {
           const ord = ordersToAllocate[i];
 
-          const commissionAmount = computeOrderFullCommission(ord, ord.customer);
+          const commissionAmount = computeOrderChargeAmount(
+            ord,
+            ord.customer,
+            paymentCategory,
+            "CUSTOMER",
+          );
           const prevAllocated = round2(
             ord.paymentOrderAllocations.reduce(
               (sum, alloc) => sum + Number(alloc.allocatedAmount || 0),
@@ -621,6 +690,10 @@ const listPaymentEntries = asyncHandler(async (req, res) => {
 
   if (req.query.partyType) {
     where.partyType = String(req.query.partyType).toUpperCase();
+  }
+
+  if (req.query.paymentCategory) {
+    where.paymentCategory = normalizePaymentCategory(req.query.paymentCategory);
   }
 
   if (req.query.customerId) {
@@ -823,10 +896,12 @@ const settlePartialAccount = asyncHandler(async (req, res) => {
     throw new AppError("Customer ID is missing for customer payment entry", 400);
   }
 
+  const entryCategory = normalizePaymentCategory(entry.paymentCategory);
   const orderWhere = {
     userId,
     customerId: entry.customerId,
     status: { notIn: ["CANCELLED", "TRANSFERRED"] },
+    ...(entryCategory === "RD" ? { customerRd: { gt: 0 } } : {}),
   };
 
   if (entry.orderDateFrom || entry.orderDateTo) {
@@ -844,6 +919,11 @@ const settlePartialAccount = asyncHandler(async (req, res) => {
     include: {
       customer: true,
       paymentOrderAllocations: {
+        where: {
+          paymentEntry: {
+            paymentCategory: entryCategory,
+          },
+        },
         select: {
           paymentEntryId: true,
           allocatedAmount: true,
@@ -883,7 +963,12 @@ const settlePartialAccount = asyncHandler(async (req, res) => {
       const ord = ordersToSettle[i];
       const isLastOrder = i === ordersToSettle.length - 1;
 
-      const commissionAmount = computeOrderFullCommission(ord, ord.customer);
+      const commissionAmount = computeOrderChargeAmount(
+        ord,
+        ord.customer,
+        entryCategory,
+        "CUSTOMER",
+      );
       const prevAllocated = round2(
         ord.paymentOrderAllocations
           .filter((alloc) => alloc.paymentEntryId !== entry.id)
@@ -931,6 +1016,7 @@ const settlePartialAccount = asyncHandler(async (req, res) => {
 const getSettlementPreview = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const { customerId, from, to } = req.query;
+  const paymentCategory = normalizePaymentCategory(req.query.paymentCategory);
 
   if (!customerId) {
     throw new AppError("customerId is required", 400);
@@ -961,6 +1047,7 @@ const getSettlementPreview = asyncHandler(async (req, res) => {
       userId,
       customerId,
       partyType: "CUSTOMER",
+      paymentCategory,
       adjustedAgainst: "PARTIAL",
       isFullySettled: false,
     },
@@ -977,6 +1064,7 @@ const getSettlementPreview = asyncHandler(async (req, res) => {
       userId,
       customerId,
       status: { notIn: ["CANCELLED", "TRANSFERRED"] },
+      ...(paymentCategory === "RD" ? { customerRd: { gt: 0 } } : {}),
       orderDate: {
         gte: fromDate,
         lte: toDate,
@@ -991,7 +1079,9 @@ const getSettlementPreview = asyncHandler(async (req, res) => {
       lot: true,
       lotMeters: true,
       meter: true,
+      processedMeter: true,
       commissionAmount: true,
+      customerRd: true,
       orderDate: true,
       manufacturerFirmName: true,
       quality: {
@@ -1006,6 +1096,11 @@ const getSettlementPreview = asyncHandler(async (req, res) => {
         },
       },
       paymentOrderAllocations: {
+        where: {
+          paymentEntry: {
+            paymentCategory,
+          },
+        },
         select: {
           paymentEntryId: true,
           allocatedAmount: true,
@@ -1017,7 +1112,12 @@ const getSettlementPreview = asyncHandler(async (req, res) => {
   });
 
   const formattedOrders = orders.map((order) => {
-    const commissionAmount = computeOrderFullCommission(order, customer);
+    const commissionAmount = computeOrderChargeAmount(
+      order,
+      customer,
+      paymentCategory,
+      "CUSTOMER",
+    );
     const totalAllocated = round2(
       order.paymentOrderAllocations.reduce(
         (sum, alloc) => sum + Number(alloc.allocatedAmount || 0),
@@ -1103,6 +1203,7 @@ const getSettlementPreview = asyncHandler(async (req, res) => {
 
 const settleCustomerPeriod = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
+  const paymentCategory = normalizePaymentCategory(req.body.paymentCategory);
   const {
     customerId,
     orderDateFrom,
@@ -1141,6 +1242,7 @@ const settleCustomerPeriod = asyncHandler(async (req, res) => {
     userId,
     customerId,
     partyType: "CUSTOMER",
+    paymentCategory,
     adjustedAgainst: "PARTIAL",
   };
   if (Array.isArray(paymentEntryIds) && paymentEntryIds.length > 0) {
@@ -1167,6 +1269,7 @@ const settleCustomerPeriod = asyncHandler(async (req, res) => {
     userId,
     customerId,
     status: { notIn: ["CANCELLED", "TRANSFERRED"] },
+    ...(paymentCategory === "RD" ? { customerRd: { gt: 0 } } : {}),
     orderDate: {
       gte: fromDate,
       lte: toDate,
@@ -1186,6 +1289,11 @@ const settleCustomerPeriod = asyncHandler(async (req, res) => {
     where: orderQueryWhere,
     include: {
       paymentOrderAllocations: {
+        where: {
+          paymentEntry: {
+            paymentCategory,
+          },
+        },
         select: {
           paymentEntryId: true,
           allocatedAmount: true,
@@ -1234,6 +1342,7 @@ const settleCustomerPeriod = asyncHandler(async (req, res) => {
           userId,
           fyStartYear,
           serialNo,
+          paymentCategory,
           customerId,
           date: new Date(),
           paymentMode: "CASH",
@@ -1293,7 +1402,12 @@ const settleCustomerPeriod = asyncHandler(async (req, res) => {
       const ord = ordersToSettle[i];
       const isLastOrder = i === ordersToSettle.length - 1;
 
-      const commissionAmount = computeOrderFullCommission(ord, customer);
+      const commissionAmount = computeOrderChargeAmount(
+        ord,
+        customer,
+        paymentCategory,
+        "CUSTOMER",
+      );
       const prevAllocated = round2(
         ord.paymentOrderAllocations.reduce(
           (sum, alloc) => sum + Number(alloc.allocatedAmount || 0),
@@ -1427,6 +1541,7 @@ const updatePaymentEntry = asyncHandler(async (req, res) => {
 
     // 2. If customer
     const targetCustId = customerId || existing.customerId;
+    const paymentCategory = normalizePaymentCategory(existing.paymentCategory);
 
     let fromDate = null;
     let toDate = null;
@@ -1464,10 +1579,16 @@ const updatePaymentEntry = asyncHandler(async (req, res) => {
           userId,
           customerId: targetCustId,
           status: { notIn: ["CANCELLED", "TRANSFERRED"] },
+          ...(paymentCategory === "RD" ? { customerRd: { gt: 0 } } : {}),
         },
         include: {
           customer: true,
           paymentOrderAllocations: {
+            where: {
+              paymentEntry: {
+                paymentCategory,
+              },
+            },
             select: {
               id: true,
               paymentEntryId: true,
@@ -1505,7 +1626,12 @@ const updatePaymentEntry = asyncHandler(async (req, res) => {
           const allocationForThisOrder = round2(item.allocatedAmount);
           if (allocationForThisOrder <= 0) continue;
 
-          const commissionAmount = computeOrderFullCommission(ord, ord.customer);
+          const commissionAmount = computeOrderChargeAmount(
+            ord,
+            ord.customer,
+            paymentCategory,
+            "CUSTOMER",
+          );
           const prevAllocated = round2(
             ord.paymentOrderAllocations
               .filter((a) => a.paymentEntryId !== existing.id)
@@ -1533,7 +1659,12 @@ const updatePaymentEntry = asyncHandler(async (req, res) => {
         let remainingPayment = numericAmount;
         for (let i = 0; i < ordersToAllocate.length; i += 1) {
           const ord = ordersToAllocate[i];
-          const commissionAmount = computeOrderFullCommission(ord, ord.customer);
+          const commissionAmount = computeOrderChargeAmount(
+            ord,
+            ord.customer,
+            paymentCategory,
+            "CUSTOMER",
+          );
           const prevAllocated = round2(
             ord.paymentOrderAllocations
               .filter((a) => a.paymentEntryId !== existing.id)
@@ -1656,6 +1787,7 @@ const deletePaymentEntry = asyncHandler(async (req, res) => {
 const getManufacturerPaymentSummary = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
   const { manufacturerId } = req.params;
+  const paymentCategory = normalizePaymentCategory(req.query.paymentCategory);
 
   if (!manufacturerId) {
     throw new AppError("manufacturerId is required", 400);
@@ -1683,6 +1815,7 @@ const getManufacturerPaymentSummary = asyncHandler(async (req, res) => {
       userId,
       manufacturerId,
       status: { notIn: ["CANCELLED", "TRANSFERRED"] },
+      ...(paymentCategory === "RD" ? { manufacturerRd: { gt: 0 } } : {}),
     },
     select: {
       id: true,
@@ -1698,14 +1831,17 @@ const getManufacturerPaymentSummary = asyncHandler(async (req, res) => {
       meter: true,
       lot: true,
       manufacturerCommissionAmount: true,
+      manufacturerRd: true,
     },
     orderBy: [{ orderDate: "desc" }, { orderNo: "desc" }],
   });
 
   const totalCommissionEarned = orders.reduce((sum, order) => {
     const amount =
-      order.manufacturerCommissionAmount !== null &&
-      order.manufacturerCommissionAmount !== undefined
+      paymentCategory === "RD"
+        ? computeOrderChargeAmount(order, manufacturer, "RD", "MANUFACTURER")
+        : order.manufacturerCommissionAmount !== null &&
+          order.manufacturerCommissionAmount !== undefined
         ? Number(order.manufacturerCommissionAmount)
         : computeOrderFullCommission(order, manufacturer);
     return sum + roundCurrency(amount);
@@ -1715,6 +1851,7 @@ const getManufacturerPaymentSummary = asyncHandler(async (req, res) => {
     where: {
       userId,
       partyType: "MANUFACTURER",
+      paymentCategory,
       manufacturerId,
     },
     select: {

@@ -40,6 +40,16 @@ const {
   computeLiveProgressManufacturerCommissionAmount,
 } = require("../utils/commission");
 
+function parseRdValue(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new AppError("RD must be a valid non-negative number", 400);
+  }
+  return num > 0 ? round2(num) : null;
+}
+
 function normalizeOrder(order) {
   const processedQuantity = Number(order.processedQuantity || 0);
   const processedMeter = Number(order.processedMeter || 0);
@@ -50,12 +60,18 @@ function normalizeOrder(order) {
     order.manufacturerCommissionAmount === null ? null : Number(order.manufacturerCommissionAmount);
   const progressManufacturerCommissionAmount =
     computeLiveProgressManufacturerCommissionAmount(order);
+  const normalizedCustomerRd =
+    order.customerRd === null || order.customerRd === undefined ? null : Number(order.customerRd);
+  const normalizedManufacturerRd =
+    order.manufacturerRd === null || order.manufacturerRd === undefined ? null : Number(order.manufacturerRd);
 
   return {
     ...order,
     processedQuantity,
     processedMeter,
     rate: round2(order.rate),
+    customerRd: normalizedCustomerRd,
+    manufacturerRd: normalizedManufacturerRd,
     lotMeters: order.lotMeters === null ? null : Number(order.lotMeters),
     meter: order.meter === null ? null : Number(order.meter),
     commissionAmount: normalizedCommissionAmount,
@@ -705,9 +721,13 @@ const createOrder = asyncHandler(async (req, res) => {
     paymentDueOn,
     deliveryDateFrom,
     deliveryDateTo,
+    customerRd,
+    manufacturerRd,
   } =
     req.body;
   const userId = req.user.userId;
+  const parsedCustomerRd = parseRdValue(customerRd);
+  const parsedManufacturerRd = parseRdValue(manufacturerRd);
 
   if (!customerId || !manufacturerId || rate === undefined || quantity === undefined || !orderDate) {
     throw new AppError(
@@ -818,6 +838,8 @@ const createOrder = asyncHandler(async (req, res) => {
             meter: amountData.meter,
             commissionAmount: 0,
             manufacturerCommissionAmount: 0,
+            customerRd: parsedCustomerRd ?? null,
+            manufacturerRd: parsedManufacturerRd ?? null,
             remarks: remarks?.trim() || null,
             customerRemark: customerRemark?.trim() || null,
             manufacturerRemark: manufacturerRemark?.trim() || null,
@@ -1362,6 +1384,8 @@ const updateOrder = asyncHandler(async (req, res) => {
     processedQuantityAddUnit,
     status,
     manufacturerFirmName,
+    customerRd,
+    manufacturerRd,
   } =
     req.body;
 
@@ -1386,10 +1410,15 @@ const updateOrder = asyncHandler(async (req, res) => {
     processedQuantityAdd === undefined &&
     processedQuantityAddUnit === undefined &&
     status === undefined &&
-    manufacturerFirmName === undefined
+    manufacturerFirmName === undefined &&
+    customerRd === undefined &&
+    manufacturerRd === undefined
   ) {
     throw new AppError("at least one field is required to update order", 400);
   }
+
+  const parsedCustomerRd = parseRdValue(customerRd);
+  const parsedManufacturerRd = parseRdValue(manufacturerRd);
 
   if (quantity !== undefined && Number(quantity) <= 0) {
     throw new AppError("quantity must be greater than 0", 400);
@@ -1575,6 +1604,12 @@ const updateOrder = asyncHandler(async (req, res) => {
         }
         if (remarks !== undefined) {
           updateData.remarks = remarks?.trim() || null;
+        }
+        if (parsedCustomerRd !== undefined) {
+          updateData.customerRd = parsedCustomerRd;
+        }
+        if (parsedManufacturerRd !== undefined) {
+          updateData.manufacturerRd = parsedManufacturerRd;
         }
         if (customerRemark !== undefined) {
           updateData.customerRemark = customerRemark?.trim() || null;

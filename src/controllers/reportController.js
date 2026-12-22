@@ -60,12 +60,15 @@ function normalizePaymentStatusFilter(value) {
   return normalized;
 }
 
-function resolveOrderPaymentStatus(order) {
-  const ppStatus = String(order?.pendingPayment?.status || "").toUpperCase();
-  if (ppStatus === "PAID" || ppStatus === "SETTLED") {
+function resolveOrderPaymentStatus(order, options = {}) {
+  const isRdReport = Boolean(options?.isRdReport);
+  const ppStatus = isRdReport
+    ? ""
+    : String(order?.pendingPayment?.status || "").toUpperCase();
+  if (!isRdReport && (ppStatus === "PAID" || ppStatus === "SETTLED")) {
     return "PAID";
   }
-  if (ppStatus === "TRANSFERRED") {
+  if (!isRdReport && ppStatus === "TRANSFERRED") {
     return "TRANSFERRED";
   }
 
@@ -77,8 +80,10 @@ function resolveOrderPaymentStatus(order) {
     const totalAllocated = round2(
       poas.reduce((sum, alloc) => sum + Number(alloc.allocatedAmount || 0), 0),
     );
-    const commission = roundCurrency(order.commissionAmount ?? 0);
-    if (isSettled || (commission > 0 && totalAllocated >= commission)) {
+    const expectedAmount = isRdReport
+      ? computeOrderRdAmount(order, "customer")
+      : roundCurrency(order.commissionAmount ?? 0);
+    if (isSettled || (expectedAmount > 0 && totalAllocated >= expectedAmount)) {
       return "PAID";
     }
     if (totalAllocated > 0) {
@@ -87,9 +92,10 @@ function resolveOrderPaymentStatus(order) {
   }
 
   if (
-    ppStatus === "PARTIALLY_PAID" ||
-    ppStatus === "PARTIAL" ||
-    Number(order?.pendingPayment?.amountReceived || 0) > 0
+    !isRdReport &&
+    (ppStatus === "PARTIALLY_PAID" ||
+      ppStatus === "PARTIAL" ||
+      Number(order?.pendingPayment?.amountReceived || 0) > 0)
   ) {
     return "PARTIAL";
   }
@@ -281,8 +287,8 @@ function buildFinalTotalRows(
   return [initialTotalRow, bannerRow, ...paymentRows, netTotalRow];
 }
 
-function matchesPaymentStatus(order, paymentStatusFilter) {
-  const status = resolveOrderPaymentStatus(order);
+function matchesPaymentStatus(order, paymentStatusFilter, options = {}) {
+  const status = resolveOrderPaymentStatus(order, options);
   if (paymentStatusFilter === REPORT_PAYMENT_STATUS.PAID) {
     return status === "PAID";
   }
@@ -581,7 +587,7 @@ async function getSelectedReportParties(query, reportType, userId) {
     : prisma.customer.findMany({ where, select });
 }
 
-function getOrderInclude() {
+function getOrderInclude(paymentCategory = "COMMISSION") {
   return {
     user: { select: { id: true, name: true, email: true } },
     customer: true,
@@ -598,6 +604,11 @@ function getOrderInclude() {
       },
     },
     paymentOrderAllocations: {
+      where: {
+        paymentEntry: {
+          paymentCategory,
+        },
+      },
       include: {
         paymentEntry: true,
       },
@@ -606,12 +617,23 @@ function getOrderInclude() {
   };
 }
 
-async function fetchOrders(where) {
+async function fetchOrders(where, paymentCategory = "COMMISSION") {
   return prisma.order.findMany({
     where,
     orderBy: [{ orderDate: "desc" }, { orderNo: "desc" }],
-    include: getOrderInclude(),
+    include: getOrderInclude(paymentCategory),
   });
+}
+
+const GST_RATE = 0.05;
+
+function computeOrderRdAmount(order, reportType = "customer") {
+  const rd = safeNumber(
+    reportType === "manufacturer" ? order?.manufacturerRd : order?.customerRd,
+  );
+  if (rd <= 0) return 0;
+  const meter = computeMeterValue(order);
+  return roundCurrency(meter * rd * (1 + GST_RATE));
 }
 
 function buildReportColumns(reportType, options = {}) {
@@ -639,6 +661,7 @@ function buildReportColumns(reportType, options = {}) {
 
   cols.push(
     { header: "Rate", key: "rate", width: 12 },
+    ...(options.isRdReport ? [{ header: "RD", key: "rd", width: 10 }] : []),
     { header: "orderId", key: "orderId", width: 12 },
     { header: "Date", key: "date", width: 22 },
     ...partyColumns,
@@ -656,6 +679,7 @@ function orderToReportRow(
   reportType,
   paymentStatusFilter,
   manufacturerAccountStatusMap,
+  options = {},
 ) {
   const party =
     reportType === "manufacturer" ? order.customer : order.manufacturer;
@@ -663,9 +687,9 @@ function orderToReportRow(
   if (reportType === "manufacturer" && manufacturerAccountStatusMap) {
     paymentStatus =
       manufacturerAccountStatusMap.get(order.manufacturerId) ||
-      resolveOrderPaymentStatus(order);
+      resolveOrderPaymentStatus(order, options);
   } else {
-    paymentStatus = resolveOrderPaymentStatus(order);
+    paymentStatus = resolveOrderPaymentStatus(order, options);
   }
   const isPaid = paymentStatus === "PAID" || paymentStatus === "SETTLED";
   const shouldBold =
@@ -680,15 +704,23 @@ function orderToReportRow(
       ? party?.firmName || ""
       : resolvedManufacturerFirm;
 
-  const commissionAmount =
+  const isRdReport = Boolean(options?.isRdReport);
+  const rdRate =
     reportType === "manufacturer"
+      ? safeNumber(order.manufacturerRd)
+      : safeNumber(order.customerRd);
+
+  const commissionAmount = isRdReport
+    ? computeOrderRdAmount(order, reportType)
+    : reportType === "manufacturer"
       ? order.manufacturerCommissionAmount ?? 0
       : order.commissionAmount ?? 0;
 
-  // If the party's commission basis is LOT, meter is not used in commission calculation
+  // If the party's commission basis is LOT, meter is not used in commission calculation (RD always uses meter)
   const scopeParty =
     reportType === "manufacturer" ? order.manufacturer : order.customer;
   const isLotBasis =
+    !isRdReport &&
     String(scopeParty?.commissionBase || "").toUpperCase() === "LOT";
 
   const meterValue = isLotBasis ? "" : computeMeterValue(order).toFixed(2);
@@ -713,6 +745,7 @@ function orderToReportRow(
     quality: order.quality?.name || "",
     meter: meterValue,
     rate: round2(order.rate).toFixed(2),
+    ...(isRdReport ? { rd: round2(rdRate).toFixed(2) } : {}),
     orderId: displayOrderNo,
     date: displayDate,
     partyFirmName,
@@ -723,13 +756,15 @@ function orderToReportRow(
   };
 }
 
-function computeReportTotals(orders, reportType = "customer") {
+function computeReportTotals(orders, reportType = "customer", options = {}) {
+  const isRdReport = Boolean(options?.isRdReport);
   return orders.reduce(
     (totals, order) => {
       const scopeParty =
         reportType === "manufacturer" ? order.manufacturer : order.customer;
-      const commissionAmount =
-        reportType === "manufacturer"
+      const commissionAmount = isRdReport
+        ? computeOrderRdAmount(order, reportType)
+        : reportType === "manufacturer"
           ? order.manufacturerCommissionAmount ?? 0
           : order.commissionAmount ?? 0;
       totals.amount += roundCurrency(commissionAmount);
@@ -1002,7 +1037,7 @@ function buildReportSections(
 ) {
   const groupMap = new Map();
   const specificScope = isSpecificScope(query, reportType);
-  const finalTotals = computeReportTotals(orders, reportType);
+  const finalTotals = computeReportTotals(orders, reportType, options);
   const finalTotalRows = buildFinalTotalRows(
     finalTotals,
     partialPaymentEntries,
@@ -1030,6 +1065,7 @@ function buildReportSections(
                 reportType,
                 paymentStatusFilter,
                 manufacturerAccountStatusMap,
+                options,
               ),
             ),
             ...defaultTotalRows,
@@ -1074,7 +1110,7 @@ function buildReportSections(
       const isFirst = index === 0;
       const groupDisplayName = getGroupDisplayName(innerGroup.groupValue, groupBy);
       const groupOrders = sortReportOrders(innerGroup.orders, REPORT_GROUP_BY.DATE);
-      const groupTotals = computeReportTotals(groupOrders, reportType);
+      const groupTotals = computeReportTotals(groupOrders, reportType, options);
       const groupTotalRow = buildFinalTotalRow(
         groupTotals,
         "",
@@ -1086,6 +1122,7 @@ function buildReportSections(
           reportType,
           paymentStatusFilter,
           manufacturerAccountStatusMap,
+          options,
         ),
       );
 
@@ -1167,7 +1204,7 @@ function buildReportSections(
   sortedScopes.forEach((scopeGroup, scopeIndex) => {
     const isPageBreak = pageGap && scopeIndex > 0;
     const scopePartyId = scopeGroup.scopeParty?.id;
-    const scopeTotals = computeReportTotals(scopeGroup.orders, reportType);
+    const scopeTotals = computeReportTotals(scopeGroup.orders, reportType, options);
     const scopePartialEntries = Array.isArray(partialPaymentEntries)
       ? partialPaymentEntries.filter((e) =>
           reportType === "manufacturer"
@@ -1195,6 +1232,7 @@ function buildReportSections(
               reportType,
               paymentStatusFilter,
               manufacturerAccountStatusMap,
+              options,
             ),
           ),
           ...scopeTotalRows,
@@ -1248,7 +1286,7 @@ function buildReportSections(
       const isLastInner = innerIndex === sortedInnerGroups.length - 1;
       const groupDisplayName = getGroupDisplayName(innerGroup.groupValue, groupBy);
       const groupOrders = sortReportOrders(innerGroup.orders, REPORT_GROUP_BY.DATE);
-      const groupTotals = computeReportTotals(groupOrders, reportType);
+      const groupTotals = computeReportTotals(groupOrders, reportType, options);
       const groupTotalRow = buildFinalTotalRow(
         groupTotals,
         "",
@@ -1260,6 +1298,7 @@ function buildReportSections(
           reportType,
           paymentStatusFilter,
           manufacturerAccountStatusMap,
+          options,
         ),
       );
 
@@ -1375,6 +1414,11 @@ function buildReportHeaderLines(user, selectedParty, reportType) {
 
 async function exportReportByType(req, res, reportType, format = "xlsx", options = {}) {
   const normalizedFormat = String(format || "xlsx").toLowerCase();
+  const reportCategory =
+    String(req.query.reportCategory || "commission").toLowerCase() === "rd"
+      ? "rd"
+      : "commission";
+  const isRdReport = reportCategory === "rd";
   const status = normalizeStatusFilter(req.query.status);
   const paymentStatus = normalizePaymentStatusFilter(req.query.paymentStatus);
   const groupBy = normalizeGroupByFilter(req.query.groupBy, reportType);
@@ -1383,6 +1427,13 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
     req.user.userId,
     req.user.selectedFinancialYearStart,
   );
+  if (isRdReport) {
+    if (reportType === "manufacturer") {
+      where.manufacturerRd = { gt: 0 };
+    } else {
+      where.customerRd = { gt: 0 };
+    }
+  }
   if (status) {
     if (status === ORDER_STATUS.COMPLETED) {
       where.OR = [
@@ -1414,8 +1465,9 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
   }
 
   const isManufacturerReport = reportType === "manufacturer";
+  const paymentCategory = isRdReport ? "RD" : "COMMISSION";
   const [rawOrders, selectedParties] = await Promise.all([
-    fetchOrders(where),
+    fetchOrders(where, paymentCategory),
     getSelectedReportParties(req.query, reportType, req.user.userId),
   ]);
   const selectedParty = selectedParties.length === 1 ? selectedParties[0] : null;
@@ -1443,7 +1495,13 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
       ? `${safePartyNames}${selectedParties.length > 3 ? `_and_${selectedParties.length - 3}_more` : ""}`
       : (isManufacturerReport ? "Manufacturers_Report" : "Customers_Report");
   } else {
-    baseFileName = isManufacturerReport ? "All_Manufacturers_Report" : "All_Customers_Report";
+    baseFileName = isManufacturerReport
+      ? isRdReport
+        ? "All_Manufacturers_RD_Report"
+        : "All_Manufacturers_Report"
+      : isRdReport
+        ? "All_Customers_RD_Report"
+        : "All_Customers_Report";
   }
 
   const orientation =
@@ -1455,6 +1513,7 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
     String(req.query.showPaymentStatus || "").toLowerCase() === "false";
   const includePaymentStatus = !hidePaymentStatus;
   const isPartyLotBasis =
+    !isRdReport &&
     selectedParty &&
     String(selectedParty.commissionBase || "").toUpperCase() === "LOT";
   const includeMeter = !isPartyLotBasis;
@@ -1463,6 +1522,7 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
   const sheetColumns = buildReportColumns(reportType, {
     includePaymentStatus,
     includeMeter,
+    isRdReport,
   });
   const mainCompanyHeaderLines = buildReportHeaderLines(
     req.user,
@@ -1496,6 +1556,7 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
         where: {
           userId: req.user.userId,
           partyType: "MANUFACTURER",
+          paymentCategory,
           manufacturerId: { in: partyIds },
         },
         include: {
@@ -1510,7 +1571,11 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
       const mfrOrders = rawOrders.filter((o) => o.manufacturerId === mfrId);
       const totalCommission = roundCurrency(
         mfrOrders.reduce(
-          (sum, o) => sum + Number(o.manufacturerCommissionAmount ?? 0),
+          (sum, o) =>
+            sum +
+            (isRdReport
+              ? computeOrderRdAmount(o, "manufacturer")
+              : Number(o.manufacturerCommissionAmount ?? 0)),
           0,
         ),
       );
@@ -1561,7 +1626,7 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
   } else {
     // Customer report logic
     orders = rawOrders.filter((order) =>
-      matchesPaymentStatus(order, paymentStatus),
+      matchesPaymentStatus(order, paymentStatus, { isRdReport }),
     );
 
     const queryCustomerIds = parsePartyIds(req.query.customerIds || req.query.customerId);
@@ -1580,6 +1645,7 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
         where: {
           userId: req.user.userId,
           customerId: { in: partyIds },
+          paymentCategory,
           adjustedAgainst: "PARTIAL",
           isFullySettled: false,
         },
@@ -1604,6 +1670,7 @@ async function exportReportByType(req, res, reportType, format = "xlsx", options
       manufacturerAccountStatusMap,
       {
         pageGap: req.query.pageGap,
+        isRdReport,
       },
     ),
   };
