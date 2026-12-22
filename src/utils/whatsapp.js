@@ -117,10 +117,16 @@ function buildOrderDetailLines(order, paymentDueDays, recipient, mergedRemark) {
     ? `- Quality: ${order.quality.name}, डाइंग गारंटी`
     : `- Quality: ${order.quality.name}`;
 
+  const rdValue = Number(
+    recipient === "MANUFACTURER" ? order?.manufacturerRd : order?.customerRd,
+  );
+  const hasRd = Number.isFinite(rdValue) && rdValue > 0;
+
   return [
     qualityLine,
     `- Qty: ${quantityLabel}`,
     `- Rate: ${formatRate(order.rate)} ${order?.isRr ? "RR" : "+ GST"}`,
+    ...(hasRd ? [`- RD: ${formatRate(rdValue)}`] : []),
     ...(deliveryRange ? [`- Delivery: ${deliveryRange}`] : []),
     `- Payment Dhara: ${paymentDueDays} days`,
     ...(mergedRemark ? [`- Remark: ${mergedRemark}`] : []),
