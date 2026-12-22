@@ -633,7 +633,8 @@ function computeOrderRdAmount(order, reportType = "customer") {
   );
   if (rd <= 0) return 0;
   const meter = computeMeterValue(order);
-  return roundCurrency(meter * rd * (1 + GST_RATE));
+  const gstMultiplier = order?.isRr ? 1 : 1 + GST_RATE;
+  return roundCurrency(meter * rd * gstMultiplier);
 }
 
 function buildReportColumns(reportType, options = {}) {
@@ -739,10 +740,17 @@ function orderToReportRow(
       ? `${transferDateStr} (${originalDateStr})`
       : transferDateStr;
 
+  const baseQualityName = order.quality?.name || "";
+  const qualityDisplay = order?.isRr
+    ? baseQualityName
+      ? `${baseQualityName} (RR)`
+      : "RR"
+    : baseQualityName;
+
   return {
     amount: roundCurrency(commissionAmount),
     lot: computeLotValue(order, scopeParty),
-    quality: order.quality?.name || "",
+    quality: qualityDisplay,
     meter: meterValue,
     rate: round2(order.rate).toFixed(2),
     ...(isRdReport ? { rd: round2(rdRate).toFixed(2) } : {}),

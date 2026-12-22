@@ -189,6 +189,7 @@ model Order {
   manufacturerRemark        String?
   manufacturerFirmName      String?
   dyeingGuarantees          Boolean                  @default(false)
+  isRr                      Boolean                  @default(false)
   paymentDueOn              Int?
   deliveryDateFrom          DateTime?
   deliveryDateTo            DateTime?

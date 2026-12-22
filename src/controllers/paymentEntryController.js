@@ -36,7 +36,8 @@ function computeOrderChargeAmount(
         partyType === "MANUFACTURER" ? order?.manufacturerRd : order?.customerRd,
       ) || 0;
     if (rd <= 0) return 0;
-    return roundCurrency(computeMeterValue(order) * rd * (1 + GST_RATE));
+    const gstMultiplier = order?.isRr ? 1 : 1 + GST_RATE;
+    return roundCurrency(computeMeterValue(order) * rd * gstMultiplier);
   }
   return computeOrderFullCommission(order, party);
 }
@@ -110,6 +111,7 @@ const getEligibleOrders = asyncHandler(async (req, res) => {
       processedMeter: true,
       commissionAmount: true,
       customerRd: true,
+      isRr: true,
       orderDate: true,
       manufacturerFirmName: true,
       quality: {
@@ -1082,6 +1084,7 @@ const getSettlementPreview = asyncHandler(async (req, res) => {
       processedMeter: true,
       commissionAmount: true,
       customerRd: true,
+      isRr: true,
       orderDate: true,
       manufacturerFirmName: true,
       quality: {
@@ -1832,6 +1835,7 @@ const getManufacturerPaymentSummary = asyncHandler(async (req, res) => {
       lot: true,
       manufacturerCommissionAmount: true,
       manufacturerRd: true,
+      isRr: true,
     },
     orderBy: [{ orderDate: "desc" }, { orderNo: "desc" }],
   });

@@ -70,6 +70,7 @@ function normalizeOrder(order) {
     processedQuantity,
     processedMeter,
     rate: round2(order.rate),
+    isRr: Boolean(order.isRr),
     customerRd: normalizedCustomerRd,
     manufacturerRd: normalizedManufacturerRd,
     lotMeters: order.lotMeters === null ? null : Number(order.lotMeters),
@@ -718,6 +719,7 @@ const createOrder = asyncHandler(async (req, res) => {
     customerRemark,
     manufacturerRemark,
     dyeingGuarantees,
+    isRr,
     paymentDueOn,
     deliveryDateFrom,
     deliveryDateTo,
@@ -845,6 +847,7 @@ const createOrder = asyncHandler(async (req, res) => {
             manufacturerRemark: manufacturerRemark?.trim() || null,
             manufacturerFirmName: normalizeFirmNames(manufacturerFirmName),
             dyeingGuarantees: Boolean(dyeingGuarantees),
+            isRr: Boolean(isRr),
             paymentDueOn: paymentDueOn !== undefined ? Number(paymentDueOn) : null,
             deliveryDateFrom: parsedDeliveryDateFrom,
             deliveryDateTo: parsedDeliveryDateTo,
@@ -1374,6 +1377,7 @@ const updateOrder = asyncHandler(async (req, res) => {
     customerRemark,
     manufacturerRemark,
     dyeingGuarantees,
+    isRr,
     paymentDueOn,
     deliveryDateFrom,
     deliveryDateTo,
@@ -1400,6 +1404,7 @@ const updateOrder = asyncHandler(async (req, res) => {
     customerRemark === undefined &&
     manufacturerRemark === undefined &&
     dyeingGuarantees === undefined &&
+    isRr === undefined &&
     paymentDueOn === undefined &&
     deliveryDateFrom === undefined &&
     deliveryDateTo === undefined &&
@@ -1520,6 +1525,7 @@ const updateOrder = asyncHandler(async (req, res) => {
             deliveryDateFrom: true,
             deliveryDateTo: true,
             status: true,
+            isRr: true,
             fyStartYear: true,
             manufacturerCommissionAmount: true,
             customer: {
@@ -1619,6 +1625,9 @@ const updateOrder = asyncHandler(async (req, res) => {
         }
         if (dyeingGuarantees !== undefined) {
           updateData.dyeingGuarantees = Boolean(dyeingGuarantees);
+        }
+        if (isRr !== undefined) {
+          updateData.isRr = Boolean(isRr);
         }
         if (paymentDueOn !== undefined) {
           updateData.paymentDueOn = paymentDueOn === null ? null : Number(paymentDueOn);
@@ -1816,6 +1825,7 @@ const updateOrder = asyncHandler(async (req, res) => {
           processedQuantity !== undefined ||
           processedMeter !== undefined ||
           processedQuantityAdd !== undefined ||
+          isRr !== undefined ||
           updateData.status === ORDER_STATUS.COMPLETED;
         if (shouldRefreshLiveCommission) {
           const commissionSourceOrder = {

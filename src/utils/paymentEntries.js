@@ -135,7 +135,7 @@ function computeOrderFullCommission(order, customerConfig) {
     else if (lotMeters > 0) meter = quantity * (lotMeters / 12);
   }
   const baseAmount = meter * rate;
-  const gstAmount = baseAmount * 0.05;
+  const gstAmount = order?.isRr ? 0 : baseAmount * 0.05;
   return Math.round((baseAmount + gstAmount) * (commissionPercent / 100));
 }
 

@@ -120,7 +120,7 @@ function buildOrderDetailLines(order, paymentDueDays, recipient, mergedRemark) {
   return [
     qualityLine,
     `- Qty: ${quantityLabel}`,
-    `- Rate: ${formatRate(order.rate)} + GST`,
+    `- Rate: ${formatRate(order.rate)} ${order?.isRr ? "RR" : "+ GST"}`,
     ...(deliveryRange ? [`- Delivery: ${deliveryRange}`] : []),
     `- Payment Dhara: ${paymentDueDays} days`,
     ...(mergedRemark ? [`- Remark: ${mergedRemark}`] : []),

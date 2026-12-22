@@ -75,6 +75,7 @@ function computeCommissionAmount({
   quantityUnit,
   lotMeters,
   customerCommissionConfig,
+  isRr = false,
 }) {
   if (!Number.isFinite(quantityForCommission) || quantityForCommission <= 0) {
     return 0;
@@ -102,7 +103,7 @@ function computeCommissionAmount({
     lotMeters,
   });
   const baseAmount = meter * rate;
-  const gstAmount = baseAmount * GST_RATE;
+  const gstAmount = isRr ? 0 : baseAmount * GST_RATE;
   return roundCurrency((baseAmount + gstAmount) * (commissionPercent / 100));
 }
 
@@ -112,6 +113,7 @@ function computeManufacturerCommissionAmount({
   quantityUnit,
   lotMeters,
   manufacturerCommissionConfig,
+  isRr = false,
 }) {
   if (!Number.isFinite(quantityForCommission) || quantityForCommission <= 0) {
     return 0;
@@ -149,7 +151,7 @@ function computeManufacturerCommissionAmount({
     lotMeters,
   });
   const baseAmount = meter * rate;
-  const gstAmount = baseAmount * GST_RATE;
+  const gstAmount = isRr ? 0 : baseAmount * GST_RATE;
   return roundCurrency((baseAmount + gstAmount) * (commissionPercent / 100));
 }
 
@@ -255,6 +257,7 @@ function computeLiveProgressCommissionAmount(order) {
     quantityUnit: order?.quantityUnit,
     lotMeters,
     customerCommissionConfig: commissionConfig,
+    isRr: Boolean(order?.isRr),
   });
 
   return scaleFullCommissionByProgress(order, fullCommissionAmount);
@@ -290,6 +293,7 @@ function computeLiveProgressManufacturerCommissionAmount(order) {
     quantityUnit: order?.quantityUnit,
     lotMeters,
     manufacturerCommissionConfig: commissionConfig,
+    isRr: Boolean(order?.isRr),
   });
 
   return scaleFullCommissionByProgress(order, fullCommissionAmount);
