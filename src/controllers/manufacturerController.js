@@ -347,7 +347,7 @@ const listManufacturers = asyncHandler(async (req, res) => {
   const duplicatesOnly = String(req.query.duplicatesOnly || "").toLowerCase() === "true";
 
   const duplicateSourceRows = await prisma.manufacturer.findMany({
-    where: { userId },
+    where: { userId, isDirectoryOnly: false },
     select: {
       id: true,
       firmName: true,
@@ -360,6 +360,7 @@ const listManufacturers = asyncHandler(async (req, res) => {
 
   const where = {
     userId,
+    isDirectoryOnly: false,
     ...(duplicatesOnly
       ? {
           id: {

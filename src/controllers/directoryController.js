@@ -189,12 +189,12 @@ const getMarketDirectory = asyncHandler(async (req, res) => {
         address: party.address || "",
         lastOrderDate: order.orderDate,
         lastRate: rateNum,
-        rates: [rateNum],
         orderCount: 1,
         totalQuantity: qtyNum,
         totalMeter: meterNum,
         quantityUnit: order.quantityUnit || "TAKKA",
         qualityDeals: qName ? { [qName]: 1 } : {},
+        isDirectoryOnly: Boolean(party.isDirectoryOnly),
         isTagged: false,
         taggedNotes: "",
         taggedQualities: [],
@@ -204,7 +204,6 @@ const getMarketDirectory = asyncHandler(async (req, res) => {
       existing.orderCount += 1;
       existing.totalQuantity += qtyNum;
       existing.totalMeter += meterNum;
-      existing.rates.push(rateNum);
       if (qName) {
         existing.qualityDeals[qName] = (existing.qualityDeals[qName] || 0) + 1;
       }
@@ -229,12 +228,12 @@ const getMarketDirectory = asyncHandler(async (req, res) => {
         address: party.address || "",
         lastOrderDate: null,
         lastRate: 0,
-        rates: [],
         orderCount: 0,
         totalQuantity: 0,
         totalMeter: 0,
         quantityUnit: "TAKKA",
         qualityDeals: {},
+        isDirectoryOnly: Boolean(party.isDirectoryOnly),
         isTagged: true,
         taggedNotes: tq.notes || "",
         taggedQualities: qName ? [qName] : [],
@@ -254,12 +253,6 @@ const getMarketDirectory = asyncHandler(async (req, res) => {
   }
 
   let partyList = Array.from(partyMap.values()).map((p) => {
-    const validRates = p.rates.filter((r) => r > 0);
-    const avgRate =
-      validRates.length > 0
-        ? validRates.reduce((a, b) => a + b, 0) / validRates.length
-        : p.lastRate;
-
     const tradedQualities = Object.entries(p.qualityDeals || {}).map(([name, count]) => ({
       name,
       count,
@@ -267,8 +260,6 @@ const getMarketDirectory = asyncHandler(async (req, res) => {
 
     return {
       ...p,
-      avgRate: Number(avgRate.toFixed(2)),
-      rates: undefined,
       qualityDeals: undefined,
       qualities: tradedQualities,
     };
@@ -399,18 +390,25 @@ const tagPartyQuality = asyncHandler(async (req, res) => {
         throw new AppError("Please enter a valid 10-digit Indian mobile number", 400);
       }
 
-      resolvedParty = await prisma.customer.create({
-        data: {
-          userId,
-          firmName: firmName || personName,
-          name: personName || firmName,
-          phone: cleanPhone,
-          address,
-          email: newParty.email ? String(newParty.email).trim() : null,
-          commissionBase: "PERCENT",
-          commissionPercent: 1,
-        },
+      resolvedParty = await prisma.customer.findFirst({
+        where: { userId, phone: cleanPhone },
       });
+
+      if (!resolvedParty) {
+        resolvedParty = await prisma.customer.create({
+          data: {
+            userId,
+            firmName: firmName || personName,
+            name: personName || firmName,
+            phone: cleanPhone,
+            address,
+            email: newParty.email ? String(newParty.email).trim() : null,
+            commissionBase: "PERCENT",
+            commissionPercent: 1,
+            isDirectoryOnly: true,
+          },
+        });
+      }
     } else {
       throw new AppError("Please select or enter a customer", 400);
     }
@@ -470,16 +468,23 @@ const tagPartyQuality = asyncHandler(async (req, res) => {
         throw new AppError("Please enter a valid 10-digit Indian mobile number", 400);
       }
 
-      resolvedParty = await prisma.manufacturer.create({
-        data: {
-          userId,
-          name: personName || firmName,
-          firmName: firmName || null,
-          phone: cleanPhone,
-          address,
-          email: newParty.email ? String(newParty.email).trim() : null,
-        },
+      resolvedParty = await prisma.manufacturer.findFirst({
+        where: { userId, phone: cleanPhone },
       });
+
+      if (!resolvedParty) {
+        resolvedParty = await prisma.manufacturer.create({
+          data: {
+            userId,
+            name: personName || firmName,
+            firmName: firmName || null,
+            phone: cleanPhone,
+            address,
+            email: newParty.email ? String(newParty.email).trim() : null,
+            isDirectoryOnly: true,
+          },
+        });
+      }
     } else {
       throw new AppError("Please select or enter a manufacturer", 400);
     }
@@ -552,9 +557,39 @@ const untagPartyQuality = asyncHandler(async (req, res) => {
   });
 });
 
+// Promote a Market Directory-only Customer or Manufacturer to main Masters/Orders
+const promoteDirectoryParty = asyncHandler(async (req, res) => {
+  const userId = req.user.userId;
+  const partyType = String(req.body.partyType || "").toLowerCase();
+  const partyId = String(req.body.partyId || "").trim();
+
+  if (!partyType || !partyId) {
+    throw new AppError("partyType and partyId are required", 400);
+  }
+
+  const isBuyer = partyType === "buyer";
+  const model = isBuyer ? prisma.customer : prisma.manufacturer;
+
+  const existing = await model.findFirst({ where: { id: partyId, userId } });
+  if (!existing) {
+    throw new AppError(`${isBuyer ? "Customer" : "Manufacturer"} not found`, 404);
+  }
+
+  const updated = await model.update({
+    where: { id: partyId },
+    data: { isDirectoryOnly: false },
+  });
+
+  return res.json({
+    message: `${updated.firmName || updated.name} moved to ${isBuyer ? "Customers" : "Manufacturers"} master`,
+    party: updated,
+  });
+});
+
 module.exports = {
   getMarketDirectory,
   tagPartyQuality,
   untagPartyQuality,
+  promoteDirectoryParty,
 };
 

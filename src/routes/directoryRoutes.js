@@ -5,6 +5,7 @@ const {
   getMarketDirectory,
   tagPartyQuality,
   untagPartyQuality,
+  promoteDirectoryParty,
 } = require("../controllers/directoryController");
 
 const router = express.Router();
@@ -13,6 +14,7 @@ router.use(authMiddleware);
 
 router.get("/", requireSubscriptionFeature("MARKET_DIRECTORY"), getMarketDirectory);
 router.post("/tag-quality", tagPartyQuality);
+router.post("/promote", promoteDirectoryParty);
 router.delete("/tag-quality", untagPartyQuality);
 
 module.exports = router;
